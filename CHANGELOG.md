@@ -1,0 +1,22 @@
+# Changelog
+
+## [Unreleased]
+
+## [0.8.0] - 2026-12-28
+
+First release as its own component: the radio code of
+[xzg_zigbee_coordinator](https://github.com/xyzroe/xzg_zigbee_coordinator) 0.8.0 (`7e6b278`) moved here unchanged. File names,
+Kconfig symbols (`XZG_ZIGBEE_RADIO`, `XZG_ZIGBEE_RADIO_FLASH`) and the `zb_*` API are the same; xzg_zigbee_coordinator depends
+on this component.
+
+- Radio detection (`zb_radio.h`): protocol, baud and BSL polarity autodetect; Z-Stack, EZSP and ZBOSS probes; TI ROM bootloader
+  and Espressif ROM chip identification; Gecko bootloader menu; one table of reset / bootloader sequences per radio type.
+- Firmware type probes for non-NCP radios (`zb_radio_fw.h`): OpenThread RCP (Spinel), Silabs multipan (CPC), Silabs router
+  (CLI version); EFR32 series from the board / manufacturing tokens.
+- Radio firmware flashing (`zb_flash.h`, `CONFIG_XZG_ZIGBEE_RADIO_FLASH`, default on), streamed with about 3 KB of state:
+  TI ROM BSL (Intel HEX, CCFG bootloader pin check, CRC-checked second pass, CCFG written last), Silabs Gecko bootloader
+  (GBL over XMODEM, entry by EZSP `launchStandaloneBootloader`), Espressif ROM (ESP32-H2 / C6 `.bin`). Images for another
+  chip family, TI flash size or EFR32 flash base are refused even with `force`.
+- Frame codecs shared with the coordinator: Z-Stack MT (`mt.h`), ZBOSS NCP frames (`zboss_frame.h`), ASH / EZSP (`zb_ash_codec.h`).
+- `XZG_ZIGBEE_RADIO` now defaults to y on ESP32 / ESP32-S3: adding the component is the opt-in. No cJSON dependency.
+- Builds alone (no coordinator): about 24 KB of flash; host tests and `examples/radio_only`.

@@ -1,0 +1,19 @@
+name: "xzg_radio_component"
+version: "0.8.0"
+maintainers: ["xyzroe <i@xyzroe.cc>"]
+description: "Zigbee / Thread radio chip tools for ESP32 / ESP32-S3: chip and firmware detection, model and version probes, firmware flashing (TI BSL, Silabs Gecko bootloader, Espressif ROM)"
+url: "https://github.com/xyzroe/xzg_radio_component"
+repository: "https://github.com/xyzroe/xzg_radio_component.git"
+documentation: "https://github.com/xyzroe/xzg_radio_component/blob/main/README.md"
+issues: "https://github.com/xyzroe/xzg_radio_component/issues"
+license: "GPL-3.0-only"
+tags: ["zigbee", "thread", "radio", "firmware-update", "zstack", "ezsp", "zboss", "esp32"]
+targets: ["esp32", "esp32s3"]
+dependencies:
+  idf: ">=6.1.0"
+files:
+  exclude:
+    - "host_test/**/*"
+    - ".github/**/*"
+    - "examples/**/*"
+    - "build/**/*"

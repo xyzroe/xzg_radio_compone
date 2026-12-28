@@ -1,0 +1,18 @@
+menu "XZG radio component"
+    config XZG_ZIGBEE_RADIO
+        bool "Radio helpers (chip / firmware probe, reset and bootloader sequences)"
+        depends on IDF_TARGET_ESP32 || IDF_TARGET_ESP32S3
+        default y
+        help
+            include/zb_radio.h: Z-Stack / EZSP / ZBOSS firmware version and IEEE,
+            TI ROM bootloader chip id, Gecko bootloader version, reset / bootloader-entry sequences, autodetect.
+            UART and lines through host callbacks; no coordinator, fits the normal partition table.
+            Selected automatically by XZG_ZIGBEE (xzg_zigbee_coordinator).
+    config XZG_ZIGBEE_RADIO_FLASH
+        bool "Radio firmware flashing (TI BSL, Silabs Gecko bootloader, Espressif ROM)"
+        depends on XZG_ZIGBEE_RADIO
+        default y
+        help
+            include/zb_flash.h: streaming checks and writers for radio firmware files (.hex / .gbl / .bin).
+            Adds about 12 KB of code; RAM only while a job runs.
+endmenu
