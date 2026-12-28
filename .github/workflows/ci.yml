@@ -23,8 +23,11 @@ jobs:
         target: [esp32, esp32s3]
     steps:
       - uses: actions/checkout@v7
+        with:
+          # override_path names the component after its directory: keep it xzg_radio_component
+          path: xzg_radio_component
       - name: Build examples/radio_only for ${{ matrix.target }}
-        working-directory: examples/radio_only
+        working-directory: xzg_radio_component/examples/radio_only
         run: |
           . $IDF_PATH/export.sh
           idf.py set-target ${{ matrix.target }}
