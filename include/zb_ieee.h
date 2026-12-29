@@ -59,7 +59,7 @@ int zb_ieee_write(zb_radio_proto_t p, const zb_radio_cmd_t *t, zb_ieee_method_t 
 // Remove the rewritable override (TI: delete NV 0x0001, Silabs: RESTORED_EUI64 := FF..FF). confirm = ZB_IEEE_CONFIRM.
 int zb_ieee_clear(zb_radio_proto_t p, const zb_radio_cmd_t *t, uint32_t confirm, unsigned flags);
 
-// TI CCFG secondary address through the ROM bootloader on a raw UART (enters the BSL, always leaves it again).
+// TI CCFG secondary address through the ROM bootloader on a raw UART (built with CONFIG_XZG_ZIGBEE_RADIO_FLASH) (enters the BSL, always leaves it again).
 // read: factory (FCFG) and CCFG secondary (all FF = not set). write: confirm ZB_IEEE_CONFIRM + ZB_IEEE_CONFIRM_CCFG;
 // ieee all FF = clear. Returns ZB_NV_OK / ZB_NV_ERR_*.
 int zb_ieee_ccfg_read(const zb_radio_io_t *io, uint8_t factory[8], uint8_t ccfg[8]);

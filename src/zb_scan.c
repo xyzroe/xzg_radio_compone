@@ -2,6 +2,7 @@
 #include "zb_scan.h"
 #include "zb_radio_int.h"
 #include "mt.h"
+#include "zb_nv_int.h"
 #include <string.h>
 
 #define EZSP_START_SCAN 0x001A
@@ -249,6 +250,68 @@ static bool znp_resume(const zb_radio_io_t *io)
     return rsp && up;
 }
 
+// Blank chip snapshot: hash + length of the items a temporary network could leave behind. Not compared: PRECFGKEY
+// 0x0062 and the TCLK seed 0x0101 (every config clear writes fresh random keys) and the NIB sequence byte 0.
+static const uint16_t blank_items[] = {0x0001, 0x0003, 0x0021, 0x002D, 0x003A, 0x003B, 0x0055, 0x0063, 0x0082, 0x0083, 0x0084, 0x0087};
+#define BLANK_N (sizeof(blank_items) / sizeof(blank_items[0]))
+static uint32_t fnv(const uint8_t *d, int n)
+{
+    uint32_t h = 2166136261u;
+    while (n-- > 0)
+        h = (h ^ *d++) * 16777619u;
+    return h;
+}
+
+static bool blank_snap(const zb_radio_cmd_t *t, uint32_t *crc)
+{
+    uint8_t d[MT_MAX_DATA];
+    for (size_t i = 0; i < BLANK_N; i++) {
+        int n = zr_znp_nv_read(t, blank_items[i], d, sizeof(d));
+        if (n == ZR_NV_IOERR)
+            return false;
+        int o = blank_items[i] == ZCD_NV_NIB && n > 0; // skip nwkSequenceNum
+        crc[i] = n < 0 ? 0xFFFFFFFFu : (uint32_t)n << 24 ^ fnv(d + o, n - o);
+    }
+    return true;
+}
+
+// fail closed: proven blank (no network, clear-state pending, every read ok) or nothing is written
+// returns ZB_SCAN_*; ZB_SCAN_ERR_RADIO + *dirty when the chip did not come back to the state before
+int zr_znp_blank_scan(const zb_radio_cmd_t *tp, uint32_t mask, uint8_t dur, zb_scan_cb_t cb, void *ctx, int timeout_ms,
+                      volatile bool *abort, bool *dirty)
+{
+    const zb_radio_cmd_t t = *tp;
+    zb_nv_net_t s;
+    *dirty = false;
+    uint8_t so;
+    uint32_t before[BLANK_N], after[BLANK_N];
+    if (zb_nv_net_state(ZB_RADIO_ZSTACK, &t, &s) || s.kind != ZB_NV_NET_NONE ||
+        zr_znp_nv_read(&t, ZCD_NV_STARTUP_OPTION, &so, 1) != 1 || !(so & 0x02) || !blank_snap(&t, before))
+        return ZB_SCAN_ERR_NO_NETWORK;
+    int r = zr_znp_start(&t) ? ZB_SCAN_ERR_RADIO : zb_scan_cmd(ZB_RADIO_ZSTACK, &t, mask, dur, cb, ctx, timeout_ms, abort);
+    // cleanup = the full erase cycle: clear + reset, one start (the stack applies the pending clear-state and writes
+    // a default NIB), clear + reset again; then everything compared must equal the state before
+    if (zr_znp_clear_reset(&t) || zr_znp_start(&t) || zr_znp_clear_reset(&t) || zb_nv_net_state(ZB_RADIO_ZSTACK, &t, &s) || s.kind != ZB_NV_NET_NONE ||
+        !blank_snap(&t, after) || memcmp(before, after, sizeof(before))) {
+        *dirty = true;
+        return ZB_SCAN_ERR_RADIO;
+    }
+    return r;
+}
+
+static int znp_blank_scan(const zb_radio_io_t *io, uint32_t mask, uint8_t dur, zb_scan_cb_t cb, void *ctx,
+                          int timeout_ms, volatile bool *abort)
+{
+    zb_radio_cmd_t t;
+    bool dirty;
+    zb_radio_znp_cmd(io, &t);
+    zr_log(io, "scan: blank chip check, temporary network only if proven blank");
+    int r = zr_znp_blank_scan(&t, mask, dur, cb, ctx, timeout_ms, abort, &dirty);
+    if (dirty)
+        zr_log(io, "scan: chip NOT back to blank");
+    return r;
+}
+
 int zb_scan_uart(const zb_radio_io_t *io, zb_radio_proto_t p, uint32_t mask, uint8_t dur, zb_scan_cb_t cb, void *ctx,
                  int timeout_ms, volatile bool *abort, unsigned flags)
 {
@@ -265,6 +328,8 @@ int zb_scan_uart(const zb_radio_io_t *io, zb_radio_proto_t p, uint32_t mask, uin
     bool resumed = false;
     if (st != ZNP_DEV_ZB_COORD) {
         uint16_t pan = 0, pan2;
+        if (st == 0 && (flags & ZB_SCAN_BLANK) && !znp_saved_network(io, &pan))
+            return znp_blank_scan(io, mask, dur, cb, ctx, timeout_ms, abort);
         if (st != 0 || !(flags & ZB_SCAN_RESUME) || !znp_saved_network(io, &pan))
             return ZB_SCAN_ERR_NO_NETWORK;
         zr_log(io, "scan: resuming saved network %04x", pan);

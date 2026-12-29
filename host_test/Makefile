@@ -4,7 +4,7 @@ CFLAGS += -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -g -I$(C)/inclu
 SAN = -fsanitize=address,undefined
 SRC = $(wildcard $(C)/src/*.c)
 B = build
-TESTS = test_radio test_radio_fw test_flash_ti test_flash_gecko test_flash_esp test_zboss test_scan
+TESTS = test_radio test_radio_fw test_flash_ti test_flash_gecko test_flash_esp test_zboss test_scan test_nv_ieee
 all: test
 $(B):
 	mkdir -p $(B)
@@ -16,3 +16,8 @@ test: $(addprefix $(B)/,$(TESTS))
 clean:
 	rm -rf $(B)
 .PHONY: all test clean
+# bench tool against a real radio behind an XZG TCP bridge (not part of `make test`)
+hwtool: $(B)/hwtool
+$(B)/hwtool: hwtool.c $(SRC) | $(B)
+	$(CC) $(CFLAGS) -o $@ $^
+.PHONY: hwtool

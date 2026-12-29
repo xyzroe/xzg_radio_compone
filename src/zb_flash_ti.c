@@ -466,3 +466,132 @@ out:
 }
 
 const zb_flash_engine_t zb_flash_ti = {sizeof(st_t), begin, feed, end};
+
+// ---------------------------------------------------------------- CCFG secondary IEEE (include/zb_ieee.h)
+// CC26x2/CC13x2 (352 K / 704 K) only: CCFG = last 88 bytes of the last 8 KB sector, secondary IEEE at CCFG+0x20
+// (LE words), BL_CONFIG at CCFG+0x30. FLASH_SIZE register 0x4003002C: number of 8 KB sectors.
+#include "zb_ieee.h"
+#define CC_SECT 8192u
+
+static bool rd32(const zb_radio_io_t *io, uint32_t a, uint8_t out[4])
+{
+    uint8_t p[6];
+    be32(p, a);
+    p[4] = 1, p[5] = 1; // 32-bit access, one word
+    return bsl(io, 0x2A, p, 6, out, 2000) >= 4 && bsl_ok(io);
+}
+
+// BSL entry + chip id; *fs = flash size of a supported CC26x2, else 0
+static int cc_enter(const zb_radio_io_t *io, uint32_t *fs)
+{
+    *fs = 0;
+    if (!zb_radio_seq_run(io, ZB_RADIO_ZSTACK, ZB_RADIO_SEQ_BSL))
+        return ZB_NV_ERR_UNSUPPORTED;
+    zr_drain(io);
+    static const uint8_t sync[2] = {0x55, 0x55};
+    io->write(io->ctx, sync, 2);
+    uint8_t id[4], w[4];
+    if (wait_ack(io, 2500) != 1 || bsl(io, 0x28, NULL, 0, id, 2000) < 4 || !bsl_ok(io))
+        return ZB_NV_ERR_IO;
+    uint32_t cid = (uint32_t)id[2] << 8 | id[3];
+    if (cid == 0xB964 || cid == 0xB965)
+        return ZB_NV_ERR_UNSUPPORTED; // CC2538
+    if (!rd32(io, 0x4003002C, w))
+        return ZB_NV_ERR_IO;
+    if (w[0] != 44 && w[0] != 88)
+        return ZB_NV_ERR_UNSUPPORTED; // CC26x4 / unknown layout
+    *fs = (uint32_t)w[0] * CC_SECT;
+    return ZB_NV_OK;
+}
+
+int zb_ieee_ccfg_read(const zb_radio_io_t *io, uint8_t factory[8], uint8_t ccfg[8])
+{
+    uint32_t fs;
+    int r = cc_enter(io, &fs);
+    if (!r) {
+        uint32_t c = fs - 88 + 0x20;
+        r = rd32(io, 0x500012F0, factory) && rd32(io, 0x500012F4, factory + 4) && rd32(io, c, ccfg) &&
+                    rd32(io, c + 4, ccfg + 4)
+                ? ZB_NV_OK
+                : ZB_NV_ERR_IO;
+    }
+    zb_radio_seq_run(io, ZB_RADIO_ZSTACK, ZB_RADIO_SEQ_RUN);
+    return r;
+}
+
+static uint32_t cc_crc(const zb_radio_io_t *io, uint32_t a, uint32_t n, bool *ok)
+{
+    uint8_t p[12] = {0}, r[4];
+    be32(p, a);
+    be32(p + 4, n);
+    *ok = bsl(io, 0x27, p, 12, r, 10000) >= 4 && bsl_ok(io);
+    return (uint32_t)r[0] << 24 | (uint32_t)r[1] << 16 | (uint32_t)r[2] << 8 | r[3];
+}
+
+static int cc_rewrite(const zb_radio_io_t *io, uint32_t fs, const uint8_t ieee[8], zb_nv_progress_t cb, void *ctx)
+{
+    uint32_t sa = fs - CC_SECT, off = CC_SECT - 88 + 0x20;
+    uint8_t *b = malloc(CC_SECT);
+    if (!b)
+        return ZB_NV_ERR_IO;
+    int r = ZB_NV_ERR_IO;
+    bool ok;
+    for (uint32_t o = 0; o < CC_SECT; o += 4) {
+        if (!rd32(io, sa + o, b + o))
+            goto out;
+        if (cb && !(o & 1023))
+            cb((int)(o * 50 / CC_SECT), "read", ctx);
+    }
+    if (cc_crc(io, sa, CC_SECT, &ok) != zb_crc32_update(0, b, CC_SECT) || !ok)
+        goto out; // the copy is not exact: refuse before erasing
+    const uint8_t *bl = b + CC_SECT - 88 + 0x30;
+    if (bl[0] != 0xC5 || bl[3] != 0xC5) {
+        r = ZB_NV_ERR_UNSUPPORTED; // bootloader not enabled in CCFG: never rewrite this page
+        goto out;
+    }
+    if (!memcmp(b + off, ieee, 8)) {
+        r = ZB_NV_OK;
+        goto out;
+    }
+    memcpy(b + off, ieee, 8);
+    uint32_t want = zb_crc32_update(0, b, CC_SECT);
+    uint8_t p[8];
+    be32(p, sa);
+    if (cb)
+        cb(55, "erase", ctx);
+    r = ZB_NV_ERR_RADIO;
+    if (bsl(io, 0x26, p, 4, NULL, 10000) < 0 || !bsl_ok(io))
+        goto out;
+    be32(p + 4, CC_SECT);
+    if (bsl(io, 0x21, p, 8, NULL, 2000) < 0 || !bsl_ok(io))
+        goto out;
+    for (uint32_t o = 0; o < CC_SECT; o += BLK) {
+        uint32_t c = CC_SECT - o < BLK ? CC_SECT - o : BLK;
+        if (bsl(io, 0x24, b + o, c, NULL, 5000) < 0 || !bsl_ok(io))
+            goto out;
+        if (cb)
+            cb(60 + (int)(o * 35 / CC_SECT), "write", ctx);
+    }
+    r = cc_crc(io, sa, CC_SECT, &ok) == want && ok ? ZB_NV_OK : ZB_NV_ERR_VERIFY;
+out:
+    free(b);
+    return r;
+}
+
+int zb_ieee_ccfg_write(const zb_radio_io_t *io, const uint8_t ieee[8], uint32_t confirm, uint32_t confirm2,
+                       zb_nv_progress_t cb, void *ctx)
+{
+    if (confirm != ZB_IEEE_CONFIRM || confirm2 != ZB_IEEE_CONFIRM_CCFG)
+        return ZB_NV_ERR_CONFIRM;
+    static const uint8_t z[8] = {0};
+    if (!ieee || !memcmp(ieee, z, 8))
+        return ZB_NV_ERR_PARAM;
+    uint32_t fs;
+    int r = cc_enter(io, &fs);
+    if (!r)
+        r = cc_rewrite(io, fs, ieee, cb, ctx);
+    zb_radio_seq_run(io, ZB_RADIO_ZSTACK, ZB_RADIO_SEQ_RUN);
+    if (cb && !r)
+        cb(100, "done", ctx);
+    return r;
+}
