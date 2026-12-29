@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-29
+
 - NV erase / network reset (`zb_nv.h`): `zb_nv_erase()` over `zb_radio_cmd_t`, `zb_nv_erase_uart()` on a raw UART, FULL
   (default) or QUICK, explicit confirm word, progress callback. TI: startup option clear + reset (+ one start and clear again
   for FULL, no item deletes, the chip stays restorable and this is checked). Silabs: leaveNetwork / tokenFactoryReset.
