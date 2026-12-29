@@ -190,6 +190,7 @@ static struct {
     uint8_t state; // ZDO device state
     int mode;      // 0 notify AREQ, 1 via ZDO_MSG_CB_INCOMING, 2 silent
     int reqs, resets;
+    uint8_t led[4];
     uint8_t req[16], in[300];
     size_t inn;
 } Z;
@@ -234,6 +235,10 @@ static int znp_write(void *ctx, const uint8_t *d, size_t n)
                 znp_send(0x4480, (const uint8_t[]){0, 1, 2}, 3); // unrelated AREQ first
                 if (Z.mode != 2)
                     znp_notify();
+            } else if (cmd == 0x270A) { // UTIL_LED_CONTROL led mode
+                Z.led[Z.in[4] & 3] = Z.in[5];
+                uint8_t st = Z.in[4] == 9 ? 1 : 0; // unknown LED id: failure status
+                znp_send(0x670A, &st, 1);
             } else if ((cmd & 0xFF00) == 0x4100) {
                 Z.resets++;
             }
@@ -270,11 +275,28 @@ static void test_zstack(void)
     CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 6, on_ch, NULL, 3000, NULL) == ZB_SCAN_ERR_PARAM && Z.reqs == 0);
 }
 
+static void test_led(void)
+{
+    zb_radio_cmd_t t;
+    znp_init(9, 0);
+    zb_radio_znp_cmd(&ZN, &t);
+    CHECK(zb_radio_led(ZB_RADIO_ZSTACK, &t, 1, true) && Z.led[1] == 1);
+    CHECK(zb_radio_led(ZB_RADIO_ZSTACK, &t, 1, false) && Z.led[1] == 0);
+    CHECK(!zb_radio_led(ZB_RADIO_ZSTACK, &t, 9, true)); // radio reports failure
+    CHECK(!zb_radio_led(ZB_RADIO_EZSP, &t, 1, true) && !zb_radio_led(ZB_RADIO_ZBOSS, &t, 1, true));
+    g_on = g_opos = 0; // silent radio: no SRSP
+    zb_radio_io_t mute = ZN;
+    mute.write = ncp_write;
+    zb_radio_znp_cmd(&mute, &t);
+    CHECK(!zb_radio_led(ZB_RADIO_ZSTACK, &t, 1, true));
+}
+
 int main(void)
 {
     test_helpers();
     test_ezsp();
     test_zstack();
+    test_led();
     printf("test_scan: %d/%d checks passed\n", checks - fails, checks);
     return fails ? 1 : 0;
 }

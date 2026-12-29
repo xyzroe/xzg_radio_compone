@@ -168,6 +168,17 @@ static int znp_next(void *c, uint16_t *id, uint8_t *d, size_t max, int tmo) // n
     }
 }
 
+void zb_radio_znp_cmd(const zb_radio_io_t *io, zb_radio_cmd_t *out)
+{
+    *out = (zb_radio_cmd_t){.request = znp_req, .next = znp_next, .ctx = (void *)io};
+}
+
+bool zb_radio_led(zb_radio_proto_t p, const zb_radio_cmd_t *t, uint8_t led, bool on)
+{
+    uint8_t q[2] = {led, on ? 1 : 0}, r[4];
+    return p == ZB_RADIO_ZSTACK && t->request(t->ctx, 0x270A, q, 2, r, sizeof(r), 1000) >= 1 && r[0] == 0;
+}
+
 int zb_scan_uart(const zb_radio_io_t *io, zb_radio_proto_t p, uint32_t mask, uint8_t dur, zb_scan_cb_t cb, void *ctx,
                  int timeout_ms, volatile bool *abort)
 {
@@ -183,6 +194,7 @@ int zb_scan_uart(const zb_radio_io_t *io, zb_radio_proto_t p, uint32_t mask, uin
     zr_log(io, "scan: ZNP device state %u", st);
     if (st != ZNP_DEV_ZB_COORD)
         return ZB_SCAN_ERR_NO_NETWORK;
-    zb_radio_cmd_t t = {.request = znp_req, .next = znp_next, .ctx = (void *)io};
+    zb_radio_cmd_t t;
+    zb_radio_znp_cmd(io, &t);
     return zb_scan_cmd(p, &t, mask, dur, cb, ctx, timeout_ms, abort);
 }
