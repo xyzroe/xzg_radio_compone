@@ -18,9 +18,17 @@
 #define MFG_STRING 0x01
 #define MFG_BOARD_NAME 0x02
 
+#define CBQ 20 // async callbacks kept while a command waits for its response (energy scan results)
+typedef struct {
+    uint16_t id;
+    uint8_t n, d[14];
+} cbf_t;
 typedef struct {
     const zb_radio_io_t *io;
     uint8_t tx_seq, rx_seq, ezsp_seq; // our frmNum, expected NCP frmNum (= our ackNum), EZSP sequence
+    bool legacy;                      // EZSP < 8: one-byte frame ids
+    cbf_t *q;                         // NULL: callbacks dropped (probes)
+    uint8_t qh, qn;
 } ctx_t;
 
 static void ash_send(ctx_t *c, const uint8_t *body, size_t n)
@@ -86,6 +94,46 @@ static bool ash_reset(ctx_t *c, int wait_ms)
     return false;
 }
 
+// Next EZSP DATA frame (ACKed, derandomized, split) or -1 at the deadline.
+static int ezsp_frame(ctx_t *c, uint8_t *f, size_t fs, int64_t dl, uint8_t *seq, uint8_t *fc, uint16_t *id, int *off)
+{
+    for (int n; (n = ash_read(c, f, fs, dl)) >= 0;) {
+        uint8_t ctl = f[0];
+        if (ctl & 0x80) {
+            if (ctl == 0xC2 || ctl == 0xC1) {
+                zr_log(c->io, "ezsp: NCP %s", ctl == 0xC2 ? "ERROR" : "reset");
+                return -1;
+            }
+            continue; // ACK / NAK
+        }
+        uint8_t frm = (ctl >> 4) & 7;
+        if (frm != c->rx_seq && !((ctl >> 3) & 1)) {
+            ash_acknak(c, 0xA0);
+            continue;
+        }
+        bool dup = frm != c->rx_seq;
+        if (!dup)
+            c->rx_seq = (c->rx_seq + 1) & 7;
+        ash_acknak(c, 0x80);
+        if (dup)
+            continue; // retransmission of a frame we already have
+        ash_randomize(f + 1, (size_t)(n - 1));
+        if (ezsp_split(f + 1, n - 1, seq, fc, id, off))
+            return n;
+    }
+    return -1;
+}
+
+static void cb_keep(ctx_t *c, uint16_t id, const uint8_t *d, int n)
+{
+    if (!c->q || c->qn >= CBQ)
+        return;
+    cbf_t *e = &c->q[(c->qh + c->qn++) % CBQ];
+    e->id = id;
+    e->n = (uint8_t)(n > (int)sizeof(e->d) ? (int)sizeof(e->d) : n);
+    memcpy(e->d, d, e->n);
+}
+
 // One EZSP command; returns the response body length (after the frame id) or -1.
 static int ezsp_cmd(ctx_t *c, uint16_t id, const uint8_t *pl, size_t pn, bool legacy, uint8_t *resp, size_t max, int tmo)
 {
@@ -110,29 +158,15 @@ static int ezsp_cmd(ctx_t *c, uint16_t id, const uint8_t *pl, size_t pn, bool le
     ash_randomize(body + 1, hdr + pn);
     ash_send(c, body, 1 + hdr + pn);
     int64_t dl = zr_now_ms() + tmo;
-    for (int n; (n = ash_read(c, f, sizeof(f), dl)) >= 0;) {
-        uint8_t ctl = f[0];
-        if (ctl & 0x80) {
-            if (ctl == 0xC2 || ctl == 0xC1) {
-                zr_log(c->io, "ezsp: NCP %s", ctl == 0xC2 ? "ERROR" : "reset");
-                return -1;
-            }
-            continue; // ACK / NAK
-        }
-        uint8_t frm = (ctl >> 4) & 7;
-        if (frm != c->rx_seq && !((ctl >> 3) & 1)) {
-            ash_acknak(c, 0xA0);
+    uint8_t rseq, fc;
+    uint16_t rid;
+    for (int n, off; (n = ezsp_frame(c, f, sizeof(f), dl, &rseq, &fc, &rid, &off)) >= 0;) {
+        if ((fc & 0x18) == 0x10) { // async callback (energy scan results may come before the response)
+            cb_keep(c, rid, f + 1 + off, n - 1 - off);
             continue;
         }
-        if (frm == c->rx_seq)
-            c->rx_seq = (c->rx_seq + 1) & 7;
-        ash_acknak(c, 0x80);
-        ash_randomize(f + 1, (size_t)(n - 1));
-        uint8_t rseq, fc;
-        uint16_t rid;
-        int off;
-        if (!ezsp_split(f + 1, n - 1, &rseq, &fc, &rid, &off) || (fc & 0x10) || !(fc & 0x80) || rseq != seq || rid != id)
-            continue; // callback or another response
+        if ((fc & 0x10) || !(fc & 0x80) || rseq != seq || rid != id)
+            continue; // another response
         int bl = n - 1 - off;
         if (bl > (int)max)
             bl = (int)max;
@@ -247,4 +281,55 @@ bool zb_radio_ezsp_launch_bootloader(const zb_radio_io_t *io)
     int n = ezsp_cmd(&c, ID_LAUNCH_BL, &mode, 1, o.proto < 8, r, sizeof(r), 2000);
     zr_log(io, "ezsp: launch bootloader -> %s 0x%02x", n >= 1 ? "status" : "no answer", n >= 1 ? r[0] : 0);
     return n >= 1 && r[0] == 0;
+}
+
+// ---------------------------------------------------------------- energy scan transport (zb_scan_uart)
+static int sc_req(void *x, uint16_t id, const uint8_t *pl, size_t n, uint8_t *rsp, size_t max, int tmo)
+{
+    ctx_t *c = x;
+    return ezsp_cmd(c, id, pl, n, c->legacy, rsp, max, tmo);
+}
+
+static int sc_next(void *x, uint16_t *id, uint8_t *d, size_t max, int tmo)
+{
+    ctx_t *c = x;
+    uint8_t f[ASH_MAX], seq, fc;
+    uint16_t rid;
+    int64_t dl = zr_now_ms() + tmo;
+    while (!c->qn) {
+        int n, off;
+        if ((n = ezsp_frame(c, f, sizeof(f), dl, &seq, &fc, &rid, &off)) < 0)
+            return zr_now_ms() >= dl ? 0 : -1;
+        if ((fc & 0x18) == 0x10)
+            cb_keep(c, rid, f + 1 + off, n - 1 - off);
+    }
+    cbf_t *e = &c->q[c->qh];
+    c->qh = (c->qh + 1) % CBQ;
+    c->qn--;
+    int n = e->n > max ? (int)max : e->n;
+    memcpy(d, e->d, n);
+    *id = e->id;
+    return n;
+}
+
+int zr_ezsp_scan(const zb_radio_io_t *io, uint32_t mask, uint8_t dur, zb_scan_cb_t cb, void *ctx, int timeout_ms,
+                 volatile bool *abort)
+{
+    cbf_t q[CBQ];
+    zb_radio_ezsp_info_t o;
+    memset(&o, 0, sizeof(o));
+    ctx_t c = {.io = io, .q = q};
+    if (!ash_reset(&c, 4000) || !ezsp_version(&c, 4, &o))
+        return ZB_SCAN_ERR_IO;
+    if (o.proto != 4) {
+        uint8_t want = o.proto;
+        if (!ezsp_version(&c, want, &o) || o.proto != want)
+            return ZB_SCAN_ERR_IO;
+    }
+    c.legacy = o.proto < 8;
+    c.qn = 0;
+    zb_radio_cmd_t t = {.request = sc_req, .next = sc_next, .ctx = &c};
+    int r = zb_scan_cmd(ZB_RADIO_EZSP, &t, mask, dur, cb, ctx, timeout_ms, abort);
+    ash_reset(&c, 2000); // the next host starts on a clean NCP
+    return r;
 }

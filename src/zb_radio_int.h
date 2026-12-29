@@ -11,3 +11,8 @@ void zr_drain(const zb_radio_io_t *io);                                  // drop
 void zr_log(const zb_radio_io_t *io, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 bool zr_line(const zb_radio_io_t *io, zb_radio_line_t l, int state);
 bool zr_gecko_banner(const uint8_t *b, int n, char *ver, size_t vs);    // "Bootloader vX.Y.Z" in b
+
+// bridge-mode EZSP energy scan on a raw UART (zb_radio_ezsp.c, used by zb_scan_uart)
+#include "zb_scan.h"
+int zr_ezsp_scan(const zb_radio_io_t *io, uint32_t mask, uint8_t dur, zb_scan_cb_t cb, void *ctx, int timeout_ms,
+                 volatile bool *abort);

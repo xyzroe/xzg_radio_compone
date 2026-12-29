@@ -57,6 +57,16 @@ typedef struct {
     void *ctx;
 } zb_radio_io_t;
 
+// Command-level access to a running radio stack, independent of who owns the UART (bridge: this component over
+// zb_radio_io_t; local coordinator: lent by its adapter). id: EZSP frame id / ZNP (cmd0 << 8 | cmd1).
+//   request: one command, waits for its response (EZSP response / ZNP SRSP); payload length or < 0.
+//   next: next unsolicited frame (EZSP async callback / ZNP AREQ); payload length, 0 = timeout, < 0 = error.
+typedef struct {
+    int (*request)(void *ctx, uint16_t id, const uint8_t *pl, size_t n, uint8_t *rsp, size_t max, int timeout_ms);
+    int (*next)(void *ctx, uint16_t *id, uint8_t *d, size_t max, int timeout_ms);
+    void *ctx;
+} zb_radio_cmd_t;
+
 // ---- control-line sequences (the one table for every button / probe / flasher) ----
 // Steps of a sequence for a radio type; NULL + *n = 0 when there is none (ANY has none).
 const zb_radio_step_t *zb_radio_seq(zb_radio_proto_t p, zb_radio_seq_t s, int *n);
