@@ -77,6 +77,10 @@ static int znp_notify(const uint8_t *d, int n, zb_scan_cb_t cb, void *ctx)
     return ZB_SCAN_OK;
 }
 
+// a notify answering our request: complete, scanned channels == the requested mask (a late one of a previous pass differs
+// only by chance of the same mask: harmless, same kind of data)
+static bool ours(const uint8_t *d, int n, uint32_t mask) { return n >= 12 && n >= 12 + d[11] && mt_le32(d + 3) == mask; }
+
 int zb_scan_cmd(zb_radio_proto_t p, const zb_radio_cmd_t *t, uint32_t mask, uint8_t dur, zb_scan_cb_t cb, void *ctx,
                 int timeout_ms, volatile bool *abort)
 {
@@ -124,12 +128,16 @@ int zb_scan_cmd(zb_radio_proto_t p, const zb_radio_cmd_t *t, uint32_t mask, uint
                 cb(d[0], (int8_t)d[1], 0, ctx);
         } else if (p == ZB_RADIO_EZSP && id == EZSP_SCAN_COMPLETE && n >= 2) {
             return d[1] ? ZB_SCAN_ERR_RADIO : ZB_SCAN_OK;
-        } else if (p == ZB_RADIO_ZSTACK && id == ZNP_NWK_UPDATE_NOTIFY) {
+        } else if (p == ZB_RADIO_ZSTACK && id == ZNP_NWK_UPDATE_NOTIFY && ours(d, n, mask)) {
             return znp_notify(d, n, cb, ctx);
         } else if (p == ZB_RADIO_ZSTACK && id == ZNP_MSG_CB_INCOMING && n >= 19 && mt_le16(d + 3) == 0x8038) {
-            d[7] = d[0], d[8] = d[1]; // src2 sec seq macDst2 payload -> notify layout: src2 + payload
-            return znp_notify(d + 7, n - 7, cb, ctx);
-        }
+            // src2 bcast cluster2 sec seq macDst2 | [tsn] payload -> notify layout src2 + payload (with / without the ZDO tsn)
+            for (int o = 7; o <= 8; o++) {
+                d[o] = d[0], d[o + 1] = d[1];
+                if (ours(d + o, n - o, mask))
+                    return znp_notify(d + o, n - o, cb, ctx);
+            }
+        } // anything else (stale / foreign notify, other frames): ignored
     }
     if (p == ZB_RADIO_EZSP) // Z-Stack has no stop: its notify is dropped later
         t->request(t->ctx, EZSP_STOP_SCAN, NULL, 0, rsp, sizeof(rsp), 1000);

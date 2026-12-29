@@ -233,6 +233,11 @@ static int znp_write(void *ctx, const uint8_t *d, size_t n)
                 uint8_t st = 0;
                 znp_send(0x6537, &st, 1);
                 znp_send(0x4480, (const uint8_t[]){0, 1, 2}, 3); // unrelated AREQ first
+                if (Z.mode == 3) { // foreign notify first (other mask) and a malformed MSG_CB: both ignored
+                    uint8_t f[12 + 2] = {0, 0, 0, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 2, 9, 9}, m[19] = {0, 0, 0, 0x38, 0x80, 0, 0, 0, 0, 1, 2, 3};
+                    znp_send(0x45B8, f, sizeof(f));
+                    znp_send(0x45FF, m, sizeof(m)); // n >= 19, garbage payload
+                }
                 if (Z.mode != 2)
                     znp_notify();
             } else if (cmd == 0x270A) { // UTIL_LED_CONTROL led mode
@@ -265,6 +270,8 @@ static void test_zstack(void)
         CHECK(Z.reqs == 1 && !memcmp(Z.req, want, 11) && Z.resets == 0);
         CHECK(g_n == 16 && g_raw[11] == 0 && g_raw[26] == 255 && g_dbm[11] == -100 && g_dbm[26] == -20 && g_raw[15] == 68);
     }
+    znp_init(9, 3); // stale / foreign notifies ignored
+    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL) == ZB_SCAN_OK && g_n == 16 && g_raw[26] == 255);
     znp_init(0, 0); // stack not started (HOLD): nothing sent but the state query
     CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL) == ZB_SCAN_ERR_NO_NETWORK && Z.reqs == 0 && Z.resets == 0);
     znp_init(7, 0); // router state: not ours
