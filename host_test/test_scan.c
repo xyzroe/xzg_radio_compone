@@ -262,10 +262,10 @@ static int znp_write(void *ctx, const uint8_t *d, size_t n)
             } else if (cmd == 0x2540) { // ZDO_STARTUP_FROM_APP
                 Z.starts++;
                 uint8_t st = 0;
-                znp_send(0x6540, &st, 1);
                 if (Z.new_pan) Z.nib[36] ^= 0x55;
                 Z.state = 9;
-                znp_send(0x45C0, &Z.state, 1);
+                znp_send(0x45C0, &Z.state, 1); // as on a CC2652 (Z-Stack 3.x): the SRSP only after the start
+                znp_send(0x6540, &st, 1);
             } else if ((cmd & 0xFF00) == 0x4100) {
                 Z.resets++;
                 Z.state = 0;

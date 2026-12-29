@@ -150,9 +150,15 @@ static int znp_req(void *c, uint16_t id, const uint8_t *pl, size_t n, uint8_t *r
     return zb_radio_znp_request((const zb_radio_io_t *)c, (uint8_t)(id >> 8), (uint8_t)id, pl, (uint8_t)n, rsp, max, tmo);
 }
 
+static int znp_frame(const zb_radio_io_t *io, uint16_t *id, uint8_t *d, size_t max, int tmo, bool any);
 static int znp_next(void *c, uint16_t *id, uint8_t *d, size_t max, int tmo) // next AREQ
 {
-    const zb_radio_io_t *io = c;
+    return znp_frame((const zb_radio_io_t *)c, id, d, max, tmo, false);
+}
+
+// next frame (any: SRSP too, else AREQ only); payload length, 0 = timeout
+static int znp_frame(const zb_radio_io_t *io, uint16_t *id, uint8_t *d, size_t max, int tmo, bool any)
+{
     uint8_t f[MT_MAX_DATA + 5];
     int len = 0;
     for (int64_t dl = zr_now_ms() + tmo;;) {
@@ -163,7 +169,7 @@ static int znp_next(void *c, uint16_t *id, uint8_t *d, size_t max, int tmo) // n
             continue;
         f[len++] = (uint8_t)b;
         if (len >= 5 && len == f[1] + 5) {
-            if (mt_fcs(f + 1, len - 2) == f[len - 1] && (f[2] & 0xE0) == MT_TYPE_AREQ) {
+            if (mt_fcs(f + 1, len - 2) == f[len - 1] && (any || (f[2] & 0xE0) == MT_TYPE_AREQ)) {
                 int n = len - 5 > (int)max ? (int)max : len - 5;
                 memcpy(d, f + 4, n);
                 *id = (uint16_t)(f[2] << 8 | f[3]);
@@ -220,17 +226,27 @@ static bool znp_saved_network(const zb_radio_io_t *io, uint16_t *pan)
            !memcmp(nib + MT_NIB_OFF_EXTPAN, ext, 8) && memcmp(ext, none, 8) && memcmp(ext, ff, 8);
 }
 
-// ZDO_STARTUP_FROM_APP and wait for ZDO_STATE_CHANGE_IND coordinator (9)
+// ZDO_STARTUP_FROM_APP; its SRSP may come only when the start is done (herdsman allows 40 s): wait for both the SRSP
+// (status 0 restored / 1 new network: never, NV was checked) and ZDO_STATE_CHANGE_IND coordinator (9)
 static bool znp_resume(const zb_radio_io_t *io)
 {
-    uint8_t q[2] = {100, 0}, r[4], d[MT_MAX_DATA];
-    if (zb_radio_znp_request(io, 0x25, 0x40, q, 2, r, sizeof(r), 2000) < 1 || r[0] > 1) // 0 restored, 1 new (never: checked)
+    uint8_t q[2] = {100, 0}, f[8], d[MT_MAX_DATA];
+    size_t fl = mt_encode(0x2540, q, 2, f, sizeof(f));
+    if (!fl || io->write(io->ctx, f, fl) < 0)
         return false;
+    bool rsp = false, up = false;
     uint16_t id;
-    for (int64_t dl = zr_now_ms() + 20000; zr_now_ms() < dl;)
-        if (znp_next((void *)io, &id, d, sizeof(d), 500) > 0 && id == 0x45C0 && d[0] == ZNP_DEV_ZB_COORD)
-            return true;
-    return false;
+    for (int64_t dl = zr_now_ms() + 40000; zr_now_ms() < dl && !(rsp && up);) {
+        int n = znp_frame(io, &id, d, sizeof(d), 500, true);
+        if (n > 0 && id == 0x6540) {
+            if (d[0] > 1)
+                return false;
+            rsp = true;
+        } else if (n > 0 && id == 0x45C0 && d[0] == ZNP_DEV_ZB_COORD) {
+            up = true;
+        }
+    }
+    return rsp && up;
 }
 
 int zb_scan_uart(const zb_radio_io_t *io, zb_radio_proto_t p, uint32_t mask, uint8_t dur, zb_scan_cb_t cb, void *ctx,
