@@ -49,6 +49,11 @@ int zb_scan_cmd(zb_radio_proto_t p, const zb_radio_cmd_t *t, uint32_t mask, uint
 //  the PAN ID is checked again after the start; afterwards a soft reset returns the chip to HOLD.
 //  Blank chips (no saved network): not scanned (ZB_SCAN_ERR_NO_NETWORK).
 #define ZB_SCAN_RESUME 1u
+//  Z-Stack and flags & ZB_SCAN_BLANK: a chip PROVEN blank (zb_nv_net_state NONE, every read ok, stack in HOLD) gets
+//  a temporary coordinator network only for the scan, then the clear (startup option 0x03 + reset) returns it to
+//  blank; the NV items read before are compared with the ones after (ZB_SCAN_ERR_RADIO + log on a difference).
+//  Any doubt (read error, saved network, running stack): ZB_SCAN_ERR_NO_NETWORK and nothing is written.
+#define ZB_SCAN_BLANK 2u
 int zb_scan_uart(const zb_radio_io_t *io, zb_radio_proto_t p, uint32_t mask, uint8_t dur, zb_scan_cb_t cb, void *ctx,
                  int timeout_ms, volatile bool *abort, unsigned flags);
 

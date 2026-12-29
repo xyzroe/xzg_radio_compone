@@ -3,6 +3,7 @@
 #include "zb_radio_int.h"
 #include "zb_radio_fw.h"
 #include "zb_ash_codec.h"
+#include "zb_nv_int.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -312,24 +313,47 @@ static int sc_next(void *x, uint16_t *id, uint8_t *d, size_t max, int tmo)
     return n;
 }
 
-int zr_ezsp_scan(const zb_radio_io_t *io, uint32_t mask, uint8_t dur, zb_scan_cb_t cb, void *ctx, int timeout_ms,
-                 volatile bool *abort)
+// ASH reset + version negotiation, a command transport for fn, ASH reset again (the next host starts clean)
+int zr_ezsp_session(const zb_radio_io_t *io, zb_radio_session_fn_t fn, void *arg)
 {
     cbf_t q[CBQ];
     zb_radio_ezsp_info_t o;
     memset(&o, 0, sizeof(o));
     ctx_t c = {.io = io, .q = q};
     if (!ash_reset(&c, 4000) || !ezsp_version(&c, 4, &o))
-        return ZB_SCAN_ERR_IO;
+        return ZB_NV_ERR_IO;
     if (o.proto != 4) {
         uint8_t want = o.proto;
         if (!ezsp_version(&c, want, &o) || o.proto != want)
-            return ZB_SCAN_ERR_IO;
+            return ZB_NV_ERR_IO;
     }
     c.legacy = o.proto < 8;
     c.qn = 0;
-    zb_radio_cmd_t t = {.request = sc_req, .next = sc_next, .ctx = &c};
-    int r = zb_scan_cmd(ZB_RADIO_EZSP, &t, mask, dur, cb, ctx, timeout_ms, abort);
-    ash_reset(&c, 2000); // the next host starts on a clean NCP
+    zb_radio_cmd_t t = {.request = sc_req, .next = sc_next, .ctx = &c, .ezsp_ver = o.proto};
+    int r = fn(ZB_RADIO_EZSP, &t, arg);
+    ash_reset(&c, 2000);
     return r;
+}
+
+typedef struct {
+    uint32_t mask;
+    uint8_t dur;
+    zb_scan_cb_t cb;
+    void *ctx;
+    int tmo;
+    volatile bool *abort;
+} scan_arg_t;
+
+static int scan_fn(zb_radio_proto_t p, const zb_radio_cmd_t *t, void *a)
+{
+    scan_arg_t *s = a;
+    return zb_scan_cmd(p, t, s->mask, s->dur, s->cb, s->ctx, s->tmo, s->abort);
+}
+
+int zr_ezsp_scan(const zb_radio_io_t *io, uint32_t mask, uint8_t dur, zb_scan_cb_t cb, void *ctx, int timeout_ms,
+                 volatile bool *abort)
+{
+    scan_arg_t a = {mask, dur, cb, ctx, timeout_ms, abort};
+    int r = zr_ezsp_session(io, scan_fn, &a);
+    return r == ZB_NV_ERR_IO ? ZB_SCAN_ERR_IO : r;
 }

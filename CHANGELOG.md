@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+- NV erase / network reset (`zb_nv.h`): `zb_nv_erase()` over `zb_radio_cmd_t`, `zb_nv_erase_uart()` on a raw UART, FULL
+  (default) or QUICK, explicit confirm word, progress callback. TI: startup option clear + reset (+ one start and clear again
+  for FULL, no item deletes, the chip stays restorable and this is checked). Silabs: leaveNetwork / tokenFactoryReset.
+  `zb_nv_net_state()` reads the stored network fail-closed.
+- IEEE address (`zb_ieee.h`): read with the methods the chip really supports; TI NV 0x0001, Silabs NVM3 RESTORED_EUI64
+  (only with the token interface) and write-once MFG_CUSTOM_EUI_64 (extra confirm, address twice, never a second write);
+  TI CCFG secondary address through the ROM bootloader as a separate explicit call (`zb_ieee_ccfg_*`, flash build only).
+- `zb_scan_uart()` flag `ZB_SCAN_BLANK`: a proven-blank TI chip gets a temporary network for the scan and is cleared back;
+  the stored items are compared before and after.
+- `zb_radio_cmd_t.ezsp_ver`: the lender sets the EZSP protocol version (status width); `zb_radio_session()` opens a raw-UART
+  command session.
+
 ## [0.9.0] - 2026-12-29
 
 - Channel energy scan (`zb_scan.h`): EZSP and TI Z-Stack, ch 11-26, over the new command transport `zb_radio_cmd_t`

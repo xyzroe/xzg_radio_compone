@@ -65,6 +65,7 @@ typedef struct {
     int (*request)(void *ctx, uint16_t id, const uint8_t *pl, size_t n, uint8_t *rsp, size_t max, int timeout_ms);
     int (*next)(void *ctx, uint16_t *id, uint8_t *d, size_t max, int timeout_ms);
     void *ctx;
+    uint8_t ezsp_ver; // EZSP protocol version of the NCP (status width, frame args); 0 = unknown / not EZSP
 } zb_radio_cmd_t;
 
 // ---- control-line sequences (the one table for every button / probe / flasher) ----
