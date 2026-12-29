@@ -57,6 +57,16 @@ typedef struct {
     void *ctx;
 } zb_radio_io_t;
 
+// Command-level access to a running radio stack, independent of who owns the UART (bridge: this component over
+// zb_radio_io_t; local coordinator: lent by its adapter). id: EZSP frame id / ZNP (cmd0 << 8 | cmd1).
+//   request: one command, waits for its response (EZSP response / ZNP SRSP); payload length or < 0.
+//   next: next unsolicited frame (EZSP async callback / ZNP AREQ); payload length, 0 = timeout, < 0 = error.
+typedef struct {
+    int (*request)(void *ctx, uint16_t id, const uint8_t *pl, size_t n, uint8_t *rsp, size_t max, int timeout_ms);
+    int (*next)(void *ctx, uint16_t *id, uint8_t *d, size_t max, int timeout_ms);
+    void *ctx;
+} zb_radio_cmd_t;
+
 // ---- control-line sequences (the one table for every button / probe / flasher) ----
 // Steps of a sequence for a radio type; NULL + *n = 0 when there is none (ANY has none).
 const zb_radio_step_t *zb_radio_seq(zb_radio_proto_t p, zb_radio_seq_t s, int *n);
@@ -73,6 +83,12 @@ int zb_radio_znp_request(const zb_radio_io_t *io, uint8_t cmd0, uint8_t cmd1, co
 bool zb_radio_znp_ping(const zb_radio_io_t *io, uint16_t *cap);
 bool zb_radio_znp_version(const zb_radio_io_t *io, znp_version_t *v);
 bool zb_radio_znp_ieee(const zb_radio_io_t *io, uint8_t ieee[8], uint8_t *dev_state); // UTIL_GET_DEVICE_INFO, LE
+
+// zb_radio_cmd_t over a raw UART running Z-Stack (SREQ -> SRSP, next = AREQ); io must outlive out
+void zb_radio_znp_cmd(const zb_radio_io_t *io, zb_radio_cmd_t *out);
+// Radio chip's own LED (TI Z-Stack UTIL_LED_CONTROL 0x270A {led, mode 0 off / 1 on}). Other protocols: false.
+// true = SRSP status 0. Works over any zb_radio_cmd_t (raw UART: zb_radio_znp_cmd, or a lent coordinator).
+bool zb_radio_led(zb_radio_proto_t p, const zb_radio_cmd_t *t, uint8_t led, bool on);
 
 // ---- Silabs EZSP (application running) ----
 typedef struct {

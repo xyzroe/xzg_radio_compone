@@ -4,7 +4,7 @@ CFLAGS += -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -g -I$(C)/inclu
 SAN = -fsanitize=address,undefined
 SRC = $(wildcard $(C)/src/*.c)
 B = build
-TESTS = test_radio test_radio_fw test_flash_ti test_flash_gecko test_flash_esp test_zboss
+TESTS = test_radio test_radio_fw test_flash_ti test_flash_gecko test_flash_esp test_zboss test_scan
 all: test
 $(B):
 	mkdir -p $(B)
