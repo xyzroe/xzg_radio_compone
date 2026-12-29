@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
 - Channel energy scan (`zb_scan.h`): EZSP and TI Z-Stack, ch 11-26, over the new command transport `zb_radio_cmd_t`
   (request id+payload, next unsolicited frame). `zb_scan_uart()` runs it on a raw UART (bridge mode: EZSP with an ASH reset
   before and after, Z-Stack only when the chip already runs as coordinator); a local coordinator lends its own transport.
