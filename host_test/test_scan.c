@@ -168,29 +168,32 @@ static void test_ezsp(void)
     static const uint8_t vers[] = {4, 7, 8, 13, 14, 19};
     for (size_t i = 0; i < sizeof(vers); i++) {
         ncp_init(vers[i], 0);
-        CHECK(zb_scan_uart(&EZ, ZB_RADIO_EZSP, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 5000, NULL) == ZB_SCAN_OK);
+        CHECK(zb_scan_uart(&EZ, ZB_RADIO_EZSP, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 5000, NULL, 0) == ZB_SCAN_OK);
         CHECK(g_n == 16 && g_dbm[11] == -89 && g_dbm[26] == -74 && g_raw[20] == 0);
         CHECK(N.mask == ZB_SCAN_MASK_ALL && N.dur == 3 && N.scans == 1 && N.rst >= 2); // reset before and after
     }
     ncp_init(13, 0);
-    CHECK(zb_scan_uart(&EZ, ZB_RADIO_EZSP, 1u << 15 | 1u << 20 | 1u << 25, 2, on_ch, NULL, 5000, NULL) == ZB_SCAN_OK && g_n == 3);
+    CHECK(zb_scan_uart(&EZ, ZB_RADIO_EZSP, 1u << 15 | 1u << 20 | 1u << 25, 2, on_ch, NULL, 5000, NULL, 0) == ZB_SCAN_OK && g_n == 3);
     ncp_init(13, 1);
-    CHECK(zb_scan_uart(&EZ, ZB_RADIO_EZSP, ZB_SCAN_MASK_ALL, 1, on_ch, NULL, 300, NULL) == ZB_SCAN_ERR_TIMEOUT && N.stops == 1 && N.rst >= 2);
+    CHECK(zb_scan_uart(&EZ, ZB_RADIO_EZSP, ZB_SCAN_MASK_ALL, 1, on_ch, NULL, 300, NULL, 0) == ZB_SCAN_ERR_TIMEOUT && N.stops == 1 && N.rst >= 2);
     ncp_init(13, 2);
-    CHECK(zb_scan_uart(&EZ, ZB_RADIO_EZSP, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 5000, &N.abort) == ZB_SCAN_ERR_ABORTED && g_n == 3 && N.stops == 1);
+    CHECK(zb_scan_uart(&EZ, ZB_RADIO_EZSP, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 5000, &N.abort, 0) == ZB_SCAN_ERR_ABORTED && g_n == 3 && N.stops == 1);
     ncp_init(14, 3);
-    CHECK(zb_scan_uart(&EZ, ZB_RADIO_EZSP, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 5000, NULL) == ZB_SCAN_ERR_RADIO && g_n == 0);
+    CHECK(zb_scan_uart(&EZ, ZB_RADIO_EZSP, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 5000, NULL, 0) == ZB_SCAN_ERR_RADIO && g_n == 0);
     ncp_init(13, 0);
-    CHECK(zb_scan_uart(&EZ, ZB_RADIO_EZSP, ZB_SCAN_MASK_ALL, 15, on_ch, NULL, 5000, NULL) == ZB_SCAN_ERR_PARAM && N.rst == 0);
-    CHECK(zb_scan_uart(&EZ, ZB_RADIO_ZBOSS, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 5000, NULL) == ZB_SCAN_ERR_UNSUPPORTED && N.rst == 0);
+    CHECK(zb_scan_uart(&EZ, ZB_RADIO_EZSP, ZB_SCAN_MASK_ALL, 15, on_ch, NULL, 5000, NULL, 0) == ZB_SCAN_ERR_PARAM && N.rst == 0);
+    CHECK(zb_scan_uart(&EZ, ZB_RADIO_ZBOSS, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 5000, NULL, 0) == ZB_SCAN_ERR_UNSUPPORTED && N.rst == 0);
 }
 
 // ---------------------------------------------------------------- fake Z-Stack (MT)
 static struct {
     uint8_t state; // ZDO device state
     int mode;      // 0 notify AREQ, 1 via ZDO_MSG_CB_INCOMING, 2 silent
-    int reqs, resets;
+    int reqs, resets, starts, nvreads;
     uint8_t led[4];
+    bool nv_bad[8];   // per item index: read error
+    uint8_t nv_type, nv_start, nib[116], pan[2], ext[8];
+    bool new_pan;     // the start "forms" another network
     uint8_t req[16], in[300];
     size_t inn;
 } Z;
@@ -244,8 +247,30 @@ static int znp_write(void *ctx, const uint8_t *d, size_t n)
                 Z.led[Z.in[4] & 3] = Z.in[5];
                 uint8_t st = Z.in[4] == 9 ? 1 : 0; // unknown LED id: failure status
                 znp_send(0x670A, &st, 1);
+            } else if (cmd == 0x2108) { // SYS_OSAL_NV_READ id2 off -> status len data
+                Z.nvreads++;
+                uint16_t id = (uint16_t)(Z.in[4] | Z.in[5] << 8);
+                static const uint16_t ids[] = {0x0087, 0x0003, 0x0083, 0x002D, 0x0062, 0x0021};
+                uint8_t r[2 + 116] = {0}, len = 0;
+                int k = -1;
+                for (int j = 0; j < 6; j++) if (ids[j] == id) k = j;
+                const uint8_t key[16] = {1};
+                const uint8_t *src = k == 0 ? &Z.nv_type : k == 1 ? &Z.nv_start : k == 2 ? Z.pan : k == 3 ? Z.ext : k == 4 ? key : Z.nib;
+                len = (uint8_t)(k == 0 || k == 1 ? 1 : k == 2 ? 2 : k == 3 ? 8 : k == 4 ? 16 : 116);
+                if (k < 0 || Z.nv_bad[k]) { r[0] = 0x0A; znp_send(0x6108, r, 2); }
+                else { r[1] = len; memcpy(r + 2, src, len); znp_send(0x6108, r, (uint8_t)(2 + len)); }
+            } else if (cmd == 0x2540) { // ZDO_STARTUP_FROM_APP
+                Z.starts++;
+                uint8_t st = 0;
+                znp_send(0x6540, &st, 1);
+                if (Z.new_pan) Z.nib[36] ^= 0x55;
+                Z.state = 9;
+                znp_send(0x45C0, &Z.state, 1);
             } else if ((cmd & 0xFF00) == 0x4100) {
                 Z.resets++;
+                Z.state = 0;
+                uint8_t ind[6] = {0};
+                znp_send(0x4180, ind, 6);
             }
             Z.inn = 0;
         }
@@ -266,20 +291,67 @@ static void test_zstack(void)
     static const uint8_t want[11] = {0x00, 0x00, 0x02, 0x00, 0xF8, 0xFF, 0x07, 0x03, 0x01, 0x00, 0x00};
     for (int m = 0; m < 2; m++) {
         znp_init(9, m);
-        CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL) == ZB_SCAN_OK);
+        CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL, 0) == ZB_SCAN_OK);
         CHECK(Z.reqs == 1 && !memcmp(Z.req, want, 11) && Z.resets == 0);
         CHECK(g_n == 16 && g_raw[11] == 0 && g_raw[26] == 255 && g_dbm[11] == -100 && g_dbm[26] == -20 && g_raw[15] == 68);
     }
     znp_init(9, 3); // stale / foreign notifies ignored
-    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL) == ZB_SCAN_OK && g_n == 16 && g_raw[26] == 255);
+    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL, 0) == ZB_SCAN_OK && g_n == 16 && g_raw[26] == 255);
     znp_init(0, 0); // stack not started (HOLD): nothing sent but the state query
-    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL) == ZB_SCAN_ERR_NO_NETWORK && Z.reqs == 0 && Z.resets == 0);
+    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL, 0) == ZB_SCAN_ERR_NO_NETWORK && Z.reqs == 0 && Z.resets == 0);
     znp_init(7, 0); // router state: not ours
-    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL) == ZB_SCAN_ERR_NO_NETWORK);
+    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL, 0) == ZB_SCAN_ERR_NO_NETWORK);
     znp_init(9, 2);
-    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 0, on_ch, NULL, 300, NULL) == ZB_SCAN_ERR_TIMEOUT && g_n == 0);
+    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 0, on_ch, NULL, 300, NULL, 0) == ZB_SCAN_ERR_TIMEOUT && g_n == 0);
     znp_init(9, 0);
-    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 6, on_ch, NULL, 3000, NULL) == ZB_SCAN_ERR_PARAM && Z.reqs == 0);
+    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 6, on_ch, NULL, 3000, NULL, 0) == ZB_SCAN_ERR_PARAM && Z.reqs == 0);
+}
+
+static void nv_good(void)
+{
+    Z.nv_type = 0, Z.nv_start = 0;
+    Z.pan[0] = 0x9A, Z.pan[1] = 0x86;
+    const uint8_t e[8] = {0x6c, 0x8e, 0x69, 0x47, 0x6e, 0x3d, 0x6e, 0x8d};
+    memcpy(Z.ext, e, 8);
+    memset(Z.nib, 0, sizeof(Z.nib));
+    Z.nib[24] = 11, Z.nib[36] = 0x9A, Z.nib[37] = 0x86;
+    memcpy(Z.nib + 57, e, 8);
+}
+
+static void test_resume(void)
+{
+    znp_init(0, 0);
+    nv_good();
+    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL, 0) == ZB_SCAN_ERR_NO_NETWORK && Z.nvreads == 0 && Z.starts == 0);
+    znp_init(0, 0);
+    nv_good();
+    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL, ZB_SCAN_RESUME) == ZB_SCAN_OK);
+    CHECK(Z.starts == 1 && Z.reqs == 1 && Z.resets == 1 && Z.state == 0 && g_n == 16); // resumed, scanned, back to HOLD
+    for (int c = 0; c < 9; c++) { // every doubt refuses before anything is sent
+        znp_init(0, 0);
+        nv_good();
+        if (c < 6) Z.nv_bad[c] = true;
+        else if (c == 6) Z.nv_type = 1;          // router
+        else if (c == 7) Z.nv_start = 2;         // clear-state startup option
+        else memset(Z.ext, 0, 8), memset(Z.nib + 57, 0, 8); // no extended PAN
+        CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL, ZB_SCAN_RESUME) == ZB_SCAN_ERR_NO_NETWORK);
+        CHECK(Z.starts == 0 && Z.reqs == 0 && Z.resets == 0);
+    }
+    znp_init(0, 0); // PAN ID mismatch NIB vs item
+    nv_good();
+    Z.pan[0] = 0x11;
+    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL, ZB_SCAN_RESUME) == ZB_SCAN_ERR_NO_NETWORK && Z.starts == 0);
+    znp_init(0, 0); // blank NIB (pan 0xFFFF): blank chip, not scanned
+    nv_good();
+    Z.nib[36] = Z.nib[37] = 0xFF, Z.pan[0] = Z.pan[1] = 0xFF;
+    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL, ZB_SCAN_RESUME) == ZB_SCAN_ERR_NO_NETWORK && Z.starts == 0);
+    znp_init(7, 0); // router state: never touched
+    nv_good();
+    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL, ZB_SCAN_RESUME) == ZB_SCAN_ERR_NO_NETWORK && Z.nvreads == 0);
+    znp_init(0, 0); // the start ends on another PAN: no scan, error, reset
+    nv_good();
+    Z.new_pan = true;
+    CHECK(zb_scan_uart(&ZN, ZB_RADIO_ZSTACK, ZB_SCAN_MASK_ALL, 3, on_ch, NULL, 3000, NULL, ZB_SCAN_RESUME) == ZB_SCAN_ERR_RADIO && Z.reqs == 0 && Z.resets == 1);
 }
 
 static void test_led(void)
@@ -304,6 +376,7 @@ int main(void)
     test_ezsp();
     test_zstack();
     test_led();
+    test_resume();
     printf("test_scan: %d/%d checks passed\n", checks - fails, checks);
     return fails ? 1 : 0;
 }

@@ -187,8 +187,54 @@ bool zb_radio_led(zb_radio_proto_t p, const zb_radio_cmd_t *t, uint8_t led, bool
     return p == ZB_RADIO_ZSTACK && t->request(t->ctx, 0x270A, q, 2, r, sizeof(r), 1000) >= 1 && r[0] == 0;
 }
 
+// NV item into d (SYS_OSAL_NV_READ, offset 0); length or -1 (read error / missing item)
+static int nv_read(const zb_radio_io_t *io, uint16_t id, uint8_t *d, int max)
+{
+    uint8_t q[3] = {(uint8_t)id, (uint8_t)(id >> 8), 0}, r[MT_MAX_DATA];
+    int n = zb_radio_znp_request(io, 0x21, 0x08, q, 3, r, sizeof(r), 1000);
+    if (n < 2 || r[0] || r[1] > n - 2 || r[1] > max)
+        return -1;
+    memcpy(d, r + 2, r[1]);
+    return r[1];
+}
+
+// fail closed: true only when every read succeeds and NV holds one consistent coordinator network; *pan = its PAN ID
+static bool znp_saved_network(const zb_radio_io_t *io, uint16_t *pan)
+{
+    uint8_t nib[MT_MAX_DATA], v[16], ext[8], key[16];
+    if (nv_read(io, ZCD_NV_LOGICAL_TYPE, v, 1) != 1 || v[0] != 0)    // coordinator
+        return false;
+    if (nv_read(io, ZCD_NV_STARTUP_OPTION, v, 1) != 1 || v[0] != 0)  // a start would clear state / config otherwise
+        return false;
+    if (nv_read(io, ZCD_NV_PANID, v, 2) != 2 || nv_read(io, ZCD_NV_EXTENDED_PAN_ID, ext, 8) != 8)
+        return false;
+    if (nv_read(io, ZCD_NV_PRECFGKEY, key, 16) != 16)
+        return false;
+    int n = nv_read(io, ZCD_NV_NIB, nib, sizeof(nib));
+    if (n < MT_NIB_MIN_LEN)
+        return false;
+    *pan = mt_le16(nib + MT_NIB_OFF_PANID);
+    uint8_t ch = nib[MT_NIB_OFF_CHANNEL];
+    static const uint8_t none[8] = {0}, ff[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    return ch >= ZB_SCAN_CH_FIRST && ch <= ZB_SCAN_CH_LAST && *pan != 0xFFFF && *pan == mt_le16(v) &&
+           !memcmp(nib + MT_NIB_OFF_EXTPAN, ext, 8) && memcmp(ext, none, 8) && memcmp(ext, ff, 8);
+}
+
+// ZDO_STARTUP_FROM_APP and wait for ZDO_STATE_CHANGE_IND coordinator (9)
+static bool znp_resume(const zb_radio_io_t *io)
+{
+    uint8_t q[2] = {100, 0}, r[4], d[MT_MAX_DATA];
+    if (zb_radio_znp_request(io, 0x25, 0x40, q, 2, r, sizeof(r), 2000) < 1 || r[0] > 1) // 0 restored, 1 new (never: checked)
+        return false;
+    uint16_t id;
+    for (int64_t dl = zr_now_ms() + 20000; zr_now_ms() < dl;)
+        if (znp_next((void *)io, &id, d, sizeof(d), 500) > 0 && id == 0x45C0 && d[0] == ZNP_DEV_ZB_COORD)
+            return true;
+    return false;
+}
+
 int zb_scan_uart(const zb_radio_io_t *io, zb_radio_proto_t p, uint32_t mask, uint8_t dur, zb_scan_cb_t cb, void *ctx,
-                 int timeout_ms, volatile bool *abort)
+                 int timeout_ms, volatile bool *abort, unsigned flags)
 {
     int r = zb_scan_check(p, mask, dur);
     if (r)
@@ -200,9 +246,32 @@ int zb_scan_uart(const zb_radio_io_t *io, zb_radio_proto_t p, uint32_t mask, uin
     if (!zb_radio_znp_ieee(io, ieee, &st))
         return ZB_SCAN_ERR_IO;
     zr_log(io, "scan: ZNP device state %u", st);
-    if (st != ZNP_DEV_ZB_COORD)
-        return ZB_SCAN_ERR_NO_NETWORK;
-    zb_radio_cmd_t t;
-    zb_radio_znp_cmd(io, &t);
-    return zb_scan_cmd(p, &t, mask, dur, cb, ctx, timeout_ms, abort);
+    bool resumed = false;
+    if (st != ZNP_DEV_ZB_COORD) {
+        uint16_t pan = 0, pan2;
+        if (st != 0 || !(flags & ZB_SCAN_RESUME) || !znp_saved_network(io, &pan))
+            return ZB_SCAN_ERR_NO_NETWORK;
+        zr_log(io, "scan: resuming saved network %04x", pan);
+        resumed = true;
+        uint8_t nib[MT_MAX_DATA];
+        if (!znp_resume(io) || nv_read(io, ZCD_NV_NIB, nib, sizeof(nib)) < MT_NIB_MIN_LEN ||
+            (pan2 = mt_le16(nib + MT_NIB_OFF_PANID)) != pan)
+            r = ZB_SCAN_ERR_RADIO;
+    }
+    if (!r) {
+        zb_radio_cmd_t t;
+        zb_radio_znp_cmd(io, &t);
+        r = zb_scan_cmd(p, &t, mask, dur, cb, ctx, timeout_ms, abort);
+    }
+    if (resumed) { // back to HOLD as found: soft reset (no NV change), wait for SYS_RESET_IND
+        static const uint8_t soft = 1;
+        uint8_t f[8], d[MT_MAX_DATA];
+        uint16_t id;
+        size_t fl = mt_encode(0x4100, &soft, 1, f, sizeof(f));
+        io->write(io->ctx, f, fl);
+        for (int64_t dl = zr_now_ms() + 5000; zr_now_ms() < dl;)
+            if (znp_next((void *)io, &id, d, sizeof(d), 500) > 0 && id == 0x4180)
+                break;
+    }
+    return r;
 }

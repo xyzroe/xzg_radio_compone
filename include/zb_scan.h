@@ -41,10 +41,16 @@ int zb_scan_cmd(zb_radio_proto_t p, const zb_radio_cmd_t *t, uint32_t mask, uint
 
 // Bridge mode on a UART the caller owns (no host connected):
 //  EZSP: ASH reset + version, scan, ASH reset again (the next host starts clean).
-//  Z-Stack: device state query only (no reset, no stack start); scans when the chip already runs as coordinator
-//           (ZDO state 9), else ZB_SCAN_ERR_NO_NETWORK.
+//  Z-Stack: device state query (no reset). Running coordinator (ZDO state 9): scanned as it is. Stack not started
+//  (HOLD) and flags & ZB_SCAN_RESUME: the saved network is resumed ONLY if NV proves it, read first, fail closed:
+//  logical type coordinator, startup option 0 (a start can not clear NV), NIB present with a channel 11..26 and the
+//  same PAN ID / extended PAN ID as the PANID / EXTPANID items, network key readable. Anything else, any read error:
+//  ZB_SCAN_ERR_NO_NETWORK and nothing is sent. Resume = ZDO_STARTUP_FROM_APP (no NV writes by us, no formation);
+//  the PAN ID is checked again after the start; afterwards a soft reset returns the chip to HOLD.
+//  Blank chips (no saved network): not scanned (ZB_SCAN_ERR_NO_NETWORK).
+#define ZB_SCAN_RESUME 1u
 int zb_scan_uart(const zb_radio_io_t *io, zb_radio_proto_t p, uint32_t mask, uint8_t dur, zb_scan_cb_t cb, void *ctx,
-                 int timeout_ms, volatile bool *abort);
+                 int timeout_ms, volatile bool *abort, unsigned flags);
 
 int8_t zb_scan_relative_to_dbm(uint8_t raw);                             // -100 + raw*80/255 (estimate)
 int zb_scan_timeout_ms(zb_radio_proto_t p, uint32_t mask, uint8_t dur);  // generous bound for one pass
