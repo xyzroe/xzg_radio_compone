@@ -311,6 +311,10 @@ static int end(zb_flash_t *j, bool abort)
             abort = zb_flash_fail(j, "no program tag: flash address unknown (force to allow)") < 0;
         warn(j, "GBL has no program data");
     }
+    // the CRC-32 over a whole valid GBL is always 0x2144DF1C (the END tag holds the CRC of all bytes before it):
+    // report the END-tag CRC instead (= CRC-32 of the file without its last 4 bytes) so it identifies the image
+    if (!abort)
+        j->chk->crc32 = s->crc;
     if (j->cfg.dry_run)
         return abort ? -1 : 0;
     if (!abort && !s->started && start_upload(j) < 0) // small file that never filled the buffer

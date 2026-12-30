@@ -217,8 +217,8 @@ static int check_file(const char *path)
         r = zb_flash_feed(j, b, n);
     fclose(fp);
     zb_flash_end(j, r != 0);
-    printf("%s\t%s\tsigned=%d\tbl=%d\tapp=0x%lx\t%s\t%s\n", zb_fw_kind_name(chk.kind), chk.family[0] ? chk.family : "-",
-           chk.sl_signed, chk.sl_has_bootloader, (unsigned long)chk.sl_app_type, chk.err[0] ? chk.err : "ok", chk.warn);
+    printf("%s\t%s\tsigned=%d\tbl=%d\tapp=0x%lx\tcrc=%08lx\t%s\t%s\n", zb_fw_kind_name(chk.kind),
+           chk.family[0] ? chk.family : "-", chk.sl_signed, chk.sl_has_bootloader, (unsigned long)chk.sl_app_type, (unsigned long)chk.crc32, chk.err[0] ? chk.err : "ok", chk.warn);
     return chk.err[0] ? 1 : 0;
 }
 
@@ -236,6 +236,17 @@ int main(int argc, char **argv)
     CHECK(r.r_feed == 0 && r.r_end == 0 && !r.chk.err[0]);
     CHECK(!strcmp(r.chk.family, "EFR32S2@0x0") && r.chk.sl_app_type == 0x40 && !r.chk.sl_signed);
     CHECK(r.chk.kind == ZB_FW_KIND_SL_GBL && r.chk.size == (uint32_t)len);
+    // crc32 = END-tag CRC (file without its last 4 bytes), not the constant 0x2144DF1C of every whole valid GBL
+    CHECK(zb_crc32_update(0, g, (size_t)len) == 0x2144DF1Cu);
+    CHECK(r.chk.crc32 == zb_crc32_update(0, g, (size_t)len - 4) && r.chk.crc32 == (uint32_t)(g[len - 4] | g[len - 3] << 8 | g[len - 2] << 16 | (uint32_t)g[len - 1] << 24));
+    {
+        uint32_t c1 = r.chk.crc32;
+        int len2 = build(0, 0, 3001, false, false); // another image gives another crc32
+        memset(&f, 0, sizeof(f));
+        res_t r2 = run(&f, "EFR32MG21", false, true, len2, 4096, false);
+        CHECK(r2.r_end == 0 && r2.chk.crc32 != c1 && r2.chk.crc32 == zb_crc32_update(0, g, (size_t)len2 - 4));
+        len = build(0, 0, 3000, false, false);
+    }
 
     // write, chunk sizes 1 / 13 / 4096: the bootloader gets exactly the file (padded with 0xFF)
     int chunks[] = {1, 13, 4096};

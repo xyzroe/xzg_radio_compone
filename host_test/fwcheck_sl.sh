@@ -1,7 +1,7 @@
 #!/bin/sh
 # Offline dry run of the Gecko engine over every GBL of the XZG-MT SL manifest plus the MG24 / Dongle-LMG21 files
 # of the XZG-MT fw_files tree (owner: task-C). Usage: fwcheck_sl.sh [manifest.json] -> /tmp/zbfw-files/sl-report.txt
-# Columns: path kind family signed bl app err warn. Family EFR32S2@0x0 = MG21, EFR32S2@0x08000000 = MG24.
+# Columns: path kind family signed bl app crc (END-tag CRC) err warn. Family EFR32S2@0x0 = MG21, EFR32S2@0x08000000 = MG24.
 # Downloads are untrusted data: only fed to the GBL parser, never executed.
 set -e
 cd "$(dirname "$0")"

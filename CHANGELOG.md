@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Fix: GBL `chk.crc32` is now the END-tag CRC (CRC-32 of the file without its last 4 bytes). The CRC-32 over a whole valid
+  GBL is the constant 0x2144DF1C, so every image reported the same value. TI hex and ESP bin unchanged.
+
 ## [0.10.0] - 2026-12-29
 
 - NV erase / network reset (`zb_nv.h`): `zb_nv_erase()` over `zb_radio_cmd_t`, `zb_nv_erase_uart()` on a raw UART, FULL

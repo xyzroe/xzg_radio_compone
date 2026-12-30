@@ -56,7 +56,7 @@ typedef struct {
     char family[24];     // TI: "CC26X2-352K" "CC26X2-704K" "CC2674-1M" "CC2538"; SL: "EFR32S2@0x0" / "EFR32S2@0x08000000"; ESP: "ESP32-H2"
     uint32_t lo, hi;     // lowest / highest+1 written flash address
     uint32_t size;       // file bytes fed
-    uint32_t crc32;      // CRC-32 (IEEE) over the file bytes fed
+    uint32_t crc32;      // CRC-32 (IEEE) over the file bytes fed; GBL: the END-tag CRC (all bytes but the last 4)
     // TI CCFG (bl_pin -1 = no CCFG in the file)
     int8_t bl_pin;       // BL_CONFIG backdoor DIO
     int8_t bl_level;     // 0 active low, 1 active high
