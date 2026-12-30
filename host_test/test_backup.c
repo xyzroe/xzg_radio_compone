@@ -261,16 +261,21 @@ static int e_req(void *c, uint16_t id, const uint8_t *p, size_t n, uint8_t *r, s
     case 0x0116: // getNetworkKeyInfo
         mt_put32(r, 0), r[4] = 1, r[5] = 0, r[6] = E.seq, r[7] = 0, mt_put32(r + 8, E.fc);
         return 12;
-    case 0x0052: // getConfigurationValue
-        return r[0] = 0, mt_put16(r + 1, 12), 3;
+    case 0x0052: // getConfigurationValue: status in the version's width + u16
+        w = est(r, 0), mt_put16(r + w, 12);
+        return w + 2;
     case 0x010F: { // exportLinkKeyByIndex
         int i = p[0];
         uint8_t b[40] = {0};
         bool ok = i < E.kts;
         if (ok)
             memcpy(b, E.kt[i], 24), mt_put32(b + 26, 77), mt_put32(b + 30, 66);
-        if (E.ver >= 14)
-            return mt_put32(r, ok ? 0 : 0x0C), memcpy(r + 4, b, 36), 40;
+        if (E.ver >= 14) { // status, context[18] (eui at 4), key, metadata (frame as captured from 8.2.2 / v18)
+            memset(r, 0, 50), mt_put32(r, ok ? 0 : 0x2D), r[4] = 4;
+            if (ok)
+                memcpy(r + 8, E.kt[i], 8), memcpy(r + 22, E.kt[i] + 8, 16), mt_put32(r + 40, 77), mt_put32(r + 44, 66);
+            return 50;
+        }
         return memcpy(r, b, 36), mt_put32(r + 36, ok ? 0 : 0x0C), 40;
     }
     case 0x00B1: E.kts = 0; return est(r, 0);
@@ -289,6 +294,22 @@ static int e_req(void *c, uint16_t id, const uint8_t *p, size_t n, uint8_t *r, s
         E.upd = 0, E.mask = 0x07FFF800; // the NCP ignores updateId / channel list for a coordinator
         memcpy(E.tctok + 2, E.ieee, 8);
         return est(r, 0);
+    case 0x006A: { // getKey (< v13): status, EmberKeyStruct {bitmask u16, type, key[16], outFC, inFC, seq, eui[8]}
+        memset(r, 0, 37);
+        memcpy(r + 4, p[0] == 3 ? E.key : E.tc, 16), mt_put32(r + 20, E.fc), r[28] = E.seq;
+        return 37;
+    }
+    case 0x0071: { // getKeyTableEntry (< v13)
+        int i = p[0];
+        if (i >= E.kts)
+            return r[0] = 0x0C, 1;
+        memset(r, 0, 37), memcpy(r + 4, E.kt[i] + 8, 16), mt_put32(r + 20, 77), mt_put32(r + 24, 66);
+        memcpy(r + 29, E.kt[i], 8);
+        return 37;
+    }
+    case 0x0066: // addOrUpdateKeyTableEntry (< v13): eui, linkKey, key
+        memcpy(E.kt[E.kts], p, 8), memcpy(E.kt[E.kts] + 8, p + 9, 16), E.kts++;
+        return r[0] = 0, 1;
     case 0x010E: // importLinkKey
         memcpy(E.kt[p[0]], p + 1, 24), E.kts = p[0] + 1 > E.kts ? p[0] + 1 : E.kts;
         return mt_put32(r, 0), 4;
@@ -299,7 +320,8 @@ static int e_next(void *c, uint16_t *id, uint8_t *d, size_t max, int tmo)
 {
     if (!E.async_up)
         return 0;
-    E.async_up = false, *id = 0x0019, d[0] = E.net ? 0x90 : 0x91;
+    // stackStatusHandler: EmberStatus NETWORK_UP 0x90 / DOWN 0x91 before v14, sl_status 0x15 / 0x16 from v14 on
+    E.async_up = false, *id = 0x0019, d[0] = E.ver >= 14 ? (E.net ? 0x15 : 0x16) : (E.net ? 0x90 : 0x91);
     return 1;
 }
 static zb_radio_cmd_t ET = {e_req, e_next, NULL, 13};
@@ -547,12 +569,12 @@ static void test_refusals(void)
 static void test_ezsp(void)
 {
     zb_backup_info_t i;
-    for (int v = 13; v <= 14; v++) {
+    for (int v = 13; v <= 18; v += 5) { // v13 (EmberZNet 7.4) and v18 (8.2): the two frame families
         e_init((uint8_t)v, true, false);
         outn = 0;
         CHECK(zb_backup_read(ZB_RADIO_EZSP, &ET, NULL, wr, NULL, NULL, NULL, &i) == ZB_NV_OK);
         CHECK(has("\"chip\": \"silabs\""));
-        CHECK(has(v == 13 ? "\"fw\": \"ezsp13\"" : "\"fw\": \"ezsp14\""));
+        CHECK(has(v == 13 ? "\"fw\": \"ezsp13\"" : "\"fw\": \"ezsp18\""));
         CHECK(has("\"coordinator_ieee\": \"c09b9efffeeef64a\"") && has("\"pan_id\": \"8202\""));
         CHECK(has("\"extended_pan_id\": \"d0d1d2d3d4d5d6d7\"")); // network parameters bytes as-is (XZG-MT)
         CHECK(has("\"hashed_tclk\": \"606162636465666768696a6b6c6d6e6f\""));
@@ -572,6 +594,18 @@ static void test_ezsp(void)
         CHECK(mt_le32(E.nonce) == (125956 + 4095) / 4096);  // NONCE_COUNTER raised (units of 4096)
         CHECK(i.frame_counter == 125956);
     }
+    // v8 (EmberZNet 6.x): getKey / getKeyTableEntry / addOrUpdateKeyTableEntry, no token interface
+    e_init(8, true, false);
+    outn = 0;
+    CHECK(zb_backup_read(ZB_RADIO_EZSP, &ET, NULL, wr, NULL, NULL, NULL, &i) == ZB_NV_OK);
+    CHECK(has("\"fw\": \"ezsp8\"") && has("\"sequence_number\": 1, \"frame_counter\": 123456"));
+    CHECK(has("\"hashed_tclk\": \"606162636465666768696a6b6c6d6e6f\""));
+    CHECK(has("\"ieee_address\": \"0102030405060708\"") && has("\"rx_counter\": 66, \"tx_counter\": 77"));
+    char f8[4096];
+    snprintf(f8, sizeof(f8), "%s", out);
+    e_init(8, false, false);
+    CHECK(restore_str(ZB_RADIO_EZSP, &ET, f8, false, 0, &i) == ZB_NV_OK);
+    CHECK(E.forms == 1 && E.pan == 0x8202 && E.kts == 1 && E.kt[0][8] == 0x90 && E.fc == 125956);
     // TI file -> Silabs with tokens, cross: IEEE via RESTORED_EUI64 + trust center EUI, random TC key
     e_init(14, false, true);
     CHECK(restore_str(ZB_RADIO_EZSP, &ET, OCB_TI, true, 0, &i) == ZB_NV_OK);

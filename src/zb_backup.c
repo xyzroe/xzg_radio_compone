@@ -1053,6 +1053,21 @@ static int ti_restore(const zb_radio_cmd_t *t, bk_net_t *n, uint32_t margin, zb_
 }
 
 // ================================================================ Silabs EZSP
+// Frame differences by EZSP protocol version (frame format: legacy header < v8, extended v8+; zb_radio_ezsp.c):
+//                          v8..v12 (EmberZNet 6.x)          v13 (7.4.x)                     v14+ (8.x, 9.x)
+//  status width            EmberStatus u8                   u8 (sl_status u32 in sec-man)   sl_status u32 everywhere
+//  network key / TC key    getKey 0x006A (EmberKeyStruct)   exportKey 0x0114: key, status   exportKey: status, key
+//  key seq / NWK counter   from getKey                      getNetworkKeyInfo 0x0116        getNetworkKeyInfo
+//  key table               getKeyTableEntry 0x0071          exportLinkKeyByIndex 0x010F:    exportLinkKeyByIndex: status,
+//                                                           eui key meta status (40 bytes)  context[18] key meta (50)
+//  link key import         addOrUpdateKeyTableEntry 0x0066  importLinkKey 0x010E            importLinkKey
+//  getConfigurationValue   EzspStatus u8 + u16              EzspStatus u8 + u16             sl_status u32 + u16
+//  stackStatus NETWORK_UP  0x90                             0x90                            0x15 (DOWN 0x16)
+// Restore = setInitialSecurityState (preconfigured key = hashed TC key, NO_FRAME_COUNTER_RESET) + setValue
+// NWK_FRAME_COUNTER (0x23) + formNetwork + key import. formNetwork ignores the update id and channel list; with the token
+// interface (getTokenData / setTokenData, v13+ when the NCP has the library) NETWORK_MANAGEMENT, NONCE_COUNTER and,
+// for another coordinator IEEE, RESTORED_EUI64 + TRUST_CENTER are patched. Bench (2026-12-30): v13 (7.4.5, with and
+// without tokens), v18 (8.2.2), v19 (9.1.0) measured; v8..v12 only from the EZSP reference (host test canned frames).
 static int ez_st(const zb_radio_cmd_t *t, const uint8_t *r, int n) { return zr_ezsp_status(t, r, n, NULL); }
 static int ez_value(const zb_radio_cmd_t *t, uint8_t id, uint8_t *v, int max) // getValue -> length or -1
 {
@@ -1118,6 +1133,14 @@ static int ez_tok(const zb_radio_cmd_t *t, uint16_t id, uint32_t key, uint8_t *d
     return ez_st(t, r, n) ? -1 : 0;
 }
 
+// getConfigurationValue(KEY_TABLE_SIZE): status (EzspStatus u8 up to v13, sl_status u32 from v14) + u16 value
+static int ez_key_table_size(const zb_radio_cmd_t *t)
+{
+    uint8_t cq = BK_EZSP_CONFIG_KEY_TABLE_SIZE, r[16];
+    int w, m = t->request(t->ctx, BK_EZSP_GET_CONFIG, &cq, 1, r, sizeof(r), 1500);
+    return zr_ezsp_status(t, r, m, &w) == 0 && m >= w + 2 ? mt_le16(r + w) : 0;
+}
+
 static int ez_backup(const zb_radio_cmd_t *t, bk_net_t *n, zb_nv_progress_t cb, void *pc)
 {
     uint8_t r[64];
@@ -1169,19 +1192,21 @@ static int ez_backup(const zb_radio_cmd_t *t, bk_net_t *n, zb_nv_progress_t cb, 
     if (all_is(n->key, 16, 0))
         return ZB_NV_ERR_UNSUPPORTED; // key not exportable (secure storage without export)
     prog(cb, pc, 50, "devices");
-    uint8_t cq = BK_EZSP_CONFIG_KEY_TABLE_SIZE;
-    m = t->request(t->ctx, BK_EZSP_GET_CONFIG, &cq, 1, r, sizeof(r), 1500);
-    int ks = m >= 3 && r[0] == 0 ? mt_le16(r + 1) : 0; // EzspStatus u8 + u16
+    int ks = ez_key_table_size(t);
     for (int i = 0; i < ks && i < 64; i++) {
         uint8_t ix = (uint8_t)i, eui[8], key[16];
         uint32_t tx, rx;
         m = t->request(t->ctx, t->ezsp_ver >= 13 ? BK_EZSP_EXPORT_LINK_KEY_IDX : BK_EZSP_GET_KEY_TABLE_ENTRY, &ix, 1, r,
                        sizeof(r), 1500);
-        if (t->ezsp_ver >= 13) { // eui[8] key[16] {bitmask u16, out u32, in u32, ttl u16} status u32 (v14: status first)
-            const uint8_t *b = t->ezsp_ver >= 14 ? r + 4 : r, *st = t->ezsp_ver >= 14 ? r : r + 36;
-            if (m < 40 || mt_le32(st))
+        if (t->ezsp_ver >= 14) { // v14+ (seen on v18): status u32, sec-man context[18] {type, index, derived u16,
+            // eui[8], network index, flags, alg u32}, key[16], metadata {bitmask u16, out u32, in u32, ttl u16} = 50
+            if (m < 50 || mt_le32(r))
                 continue;
-            memcpy(eui, b, 8), memcpy(key, b + 8, 16), tx = mt_le32(b + 26), rx = mt_le32(b + 30);
+            memcpy(eui, r + 8, 8), memcpy(key, r + 22, 16), tx = mt_le32(r + 40), rx = mt_le32(r + 44);
+        } else if (t->ezsp_ver == 13) { // v13 (seen on 7.4.5): eui[8] key[16] metadata[12] status u32 = 40
+            if (m < 40 || mt_le32(r + 36))
+                continue;
+            memcpy(eui, r, 8), memcpy(key, r + 8, 16), tx = mt_le32(r + 26), rx = mt_le32(r + 30);
         } else {
             if (m < 37 || r[0])
                 continue;
@@ -1214,9 +1239,7 @@ static int ez_restore(const zb_radio_cmd_t *t, bk_net_t *n, uint32_t margin, zb_
     int keys = 0;
     for (int i = 0; i < n->ndev; i++)
         keys += !!(n->dev[i].flags & DV_KEY);
-    uint8_t cq = BK_EZSP_CONFIG_KEY_TABLE_SIZE;
-    m = t->request(t->ctx, BK_EZSP_GET_CONFIG, &cq, 1, r, sizeof(r), 1500);
-    int ks = m >= 3 && r[0] == 0 ? mt_le16(r + 1) : 0;
+    int ks = ez_key_table_size(t);
     if (keys > ks)
         return ZB_BK_ERR_TOO_BIG;
     prog(cb, pc, 10, "leave");
@@ -1258,7 +1281,11 @@ static int ez_restore(const zb_radio_cmd_t *t, bk_net_t *n, uint32_t margin, zb_
     uint16_t id;
     for (int64_t dl = zr_now_ms() + 10000; zr_now_ms() < dl && !up;) {
         int k = t->next(t->ctx, &id, r, sizeof(r), 500);
-        up = k > 0 && id == BK_EZSP_STACK_STATUS && r[0] == 0x90; // NETWORK_UP (EmberStatus / sl_status low byte)
+#ifdef ZB_BK_DEBUG
+        if (k > 0)
+            fprintf(stderr, "  cb %04x n=%d %02x %02x %02x %02x\n", id, k, r[0], r[1], r[2], r[3]);
+#endif
+        up = k > 0 && id == BK_EZSP_STACK_STATUS && r[0] == (t->ezsp_ver >= 14 ? 0x15 : 0x90); // NETWORK_UP
     }
     if (!up)
         return ZB_NV_ERR_TIMEOUT;
