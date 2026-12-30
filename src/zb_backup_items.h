@@ -31,6 +31,7 @@
 #define BK_AM_SECURITY 0x02
 #define BK_FC_MARGIN 2500 // zigbee-herdsman FRAME_COUNTER_MARGIN
 #define BK_FC_DEFAULT 1250
+uint32_t zr_bk_fc_units(uint32_t fc); // zb_backup.c: EmberZNet frame counter units (ceil(fc / 4096), saturated)
 
 // struct layouts; aligned = CC26xx/CC13xx (u16/u32 on even offsets, struct length even), unaligned = CC253x
 typedef struct {

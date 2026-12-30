@@ -7,6 +7,7 @@
 #include "mt.h"
 #include "zb_backup.h"
 #include "zb_nv_int.h"
+#include "zb_backup_items.h"
 
 static int fails, checks;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -286,8 +287,8 @@ static int e_req(void *c, uint16_t id, const uint8_t *p, size_t n, uint8_t *r, s
         memcpy(E.tc, p + 2, 16), memcpy(E.key, p + 18, 16), E.seq = p[34];
         return est(r, 0);
     case 0x00AB: // setValue
-        if (p[0] == 0x23)
-            E.fc = mt_le32(p + 2);
+        if (p[0] == 0x23) // like EmberZNet: persisted in units of 4096, rounded down; after a reset units << 12 | 1
+            E.fc = (mt_le32(p + 2) >> 12) << 12 | 1;
         return est(r, 0);
     case 0x001E: // formNetwork
         memcpy(E.ext, p, 8), E.pan = mt_le16(p + 8), E.ch = p[11], E.net = 2, E.async_up = true, E.forms++;
@@ -588,11 +589,11 @@ static void test_ezsp(void)
         memcpy(file, out, sizeof(out));
         e_init((uint8_t)v, false, true);
         CHECK(restore_str(ZB_RADIO_EZSP, &ET, file, false, 9, &i) == ZB_NV_OK);
-        CHECK(E.forms == 1 && E.pan == 0x8202 && E.ch == 20 && E.ext[0] == 0xD0 && E.fc == 125956 && E.seq == 1);
+        CHECK(E.forms == 1 && E.pan == 0x8202 && E.ch == 20 && E.ext[0] == 0xD0 && E.fc >= 125956 && E.seq == 1);
         CHECK(E.key[0] == 0x10 && E.tc[0] == 0x60 && E.kts == 1 && E.kt[0][0] == 8 && E.kt[0][8] == 0x90);
         CHECK(E.nm[6] == 4 && mt_le32(E.nm) == 1u << 20); // NETWORK_MANAGEMENT patched (token interface)
         CHECK(mt_le32(E.nonce) == (125956 + 4095) / 4096);  // NONCE_COUNTER raised (units of 4096)
-        CHECK(i.frame_counter == 125956);
+        CHECK(i.frame_counter >= 125956 && i.frame_counter % 4096 == 0);
     }
     // v8 (EmberZNet 6.x): getKey / getKeyTableEntry / addOrUpdateKeyTableEntry, no token interface
     e_init(8, true, false);
@@ -605,7 +606,7 @@ static void test_ezsp(void)
     memcpy(f8, out, sizeof(out));
     e_init(8, false, false);
     CHECK(restore_str(ZB_RADIO_EZSP, &ET, f8, false, 0, &i) == ZB_NV_OK);
-    CHECK(E.forms == 1 && E.pan == 0x8202 && E.kts == 1 && E.kt[0][8] == 0x90 && E.fc == 125956);
+    CHECK(E.forms == 1 && E.pan == 0x8202 && E.kts == 1 && E.kt[0][8] == 0x90 && E.fc >= 125956);
     // TI file -> Silabs with tokens, cross: IEEE via RESTORED_EUI64 + trust center EUI, random TC key
     e_init(14, false, true);
     CHECK(restore_str(ZB_RADIO_EZSP, &ET, OCB_TI, true, 0, &i) == ZB_NV_OK);
@@ -617,6 +618,38 @@ static void test_ezsp(void)
     zb_radio_cmd_t old = ET;
     old.ezsp_ver = 0;
     CHECK(zb_backup_read(ZB_RADIO_EZSP, &old, NULL, wr, NULL, NULL, NULL, NULL) == ZB_NV_ERR_UNSUPPORTED);
+}
+
+// frame counter never goes backward on EZSP (setValue and NONCE token are persisted in units of 4096)
+static void test_ezsp_fc(void)
+{
+    CHECK(zr_bk_fc_units(0) == 0 && zr_bk_fc_units(1) == 1 && zr_bk_fc_units(4095) == 1);
+    CHECK(zr_bk_fc_units(4096) == 1 && zr_bk_fc_units(4097) == 2 && zr_bk_fc_units(502500) == 123);
+    CHECK(zr_bk_fc_units(0xFFFFF000u) == 0xFFFFF && zr_bk_fc_units(0xFFFFF001u) == 0xFFFFF &&
+          zr_bk_fc_units(0xFFFFFFFFu) == 0xFFFFF);
+    static const uint32_t fcs[] = {0, 4095, 4096, 4097, 500000, 0xFFFFFFFFu - 2500, 0xFFFFFFFFu};
+    static const uint8_t vers[] = {8, 13, 18, 19};
+    for (unsigned vi = 0; vi < sizeof(vers); vi++)
+        for (int tok = 0; tok < 2; tok++)
+            for (unsigned k = 0; k < sizeof(fcs) / sizeof(fcs[0]); k++) {
+                char b[4096], fcstr[16];
+                snprintf(b, sizeof(b), "%s", OCB_TI);
+                snprintf(fcstr, sizeof(fcstr), "%u", (unsigned)fcs[k]);
+                char *p = strstr(b, "\"frame_counter\":1000") + 16, tail[4096];
+                snprintf(tail, sizeof(tail), "%s", p + 4);
+                snprintf(p, sizeof(b) - (size_t)(p - b), "%s%s", fcstr, tail);
+                e_init(vers[vi], false, vers[vi] >= 13 && tok);
+                memcpy(E.ieee, factory, 8); // same IEEE as the file: no token needed for the address
+                zb_backup_info_t i;
+                CHECK(restore_str(ZB_RADIO_EZSP, &ET, b, true, 0, &i) == ZB_NV_OK);
+                uint64_t want = (uint64_t)fcs[k] + 2500 > 0xFFFFF001u ? 0xFFFFF001u : (uint64_t)fcs[k] + 2500;
+                if (E.fc < want)
+                    printf("  v%u tok%d fc %u -> %u (want >= %u)\n", vers[vi], tok, (unsigned)fcs[k], (unsigned)E.fc,
+                           (unsigned)want);
+                CHECK(E.fc >= want); // counter after the NCP reset
+                if (vers[vi] >= 13 && tok)
+                    CHECK(((uint64_t)mt_le32(E.nonce) << 12 | 1) >= want);
+            }
 }
 
 static void test_parser_misc(void)
@@ -662,6 +695,7 @@ int main(void)
     test_ti_restore();
     test_refusals();
     test_ezsp();
+    test_ezsp_fc();
     test_parser_misc();
     printf("test_backup: %d checks, %d failed\n", checks, fails);
     return fails != 0;

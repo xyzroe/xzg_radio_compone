@@ -896,6 +896,11 @@ static int ti_backup(const zb_radio_cmd_t *t, bk_net_t *n, zb_nv_progress_t cb, 
 }
 
 static uint32_t fc_add(uint32_t v, uint32_t m) { return v > 0xFFFFFFFFu - m ? 0xFFFFFFFFu : v + m; }
+// EmberZNet keeps the outgoing NWK frame counter in units of 4096 (NONCE_COUNTER token = counter >> 12; after a reset
+// the counter is token << 12 | 1). A counter written with setValue is persisted rounded DOWN (.86 7.4.5: 502500 came
+// back as 499713). So write ceil(fc / 4096) units: the counter after any reset is then >= fc, never lower.
+// Saturates at 0xFFFFF units (0xFFFFF001 after a reset): the most the token can hold.
+uint32_t zr_bk_fc_units(uint32_t fc) { return fc > 0xFFFFF000u ? 0xFFFFFu : (fc >> 12) + ((fc & 0xFFFu) != 0); }
 
 static int ti_restore(const zb_radio_cmd_t *t, bk_net_t *n, uint32_t margin, zb_nv_progress_t cb, void *pc)
 {
@@ -1265,6 +1270,7 @@ static int ez_restore(const zb_radio_cmd_t *t, bk_net_t *n, uint32_t margin, zb_
     if (ez_st(t, r, m))
         return ZB_NV_ERR_RADIO;
     uint8_t v[4];
+    fc = zr_bk_fc_units(fc) << 12; // a multiple of 4096 >= fc: survives the stack's round-down (see zr_bk_fc_units)
     mt_put32(v, fc);
     if (ez_set_value(t, BK_EZSP_VALUE_NWK_FRAME_COUNTER, v, 4))
         return ZB_NV_ERR_RADIO;
@@ -1310,7 +1316,7 @@ static int ez_restore(const zb_radio_cmd_t *t, bk_net_t *n, uint32_t margin, zb_
         uint8_t nm[16], nc[4];
         // some NCPs keep their NONCE_COUNTER token despite setValue: raise it too. The token holds the outgoing NWK
         // frame counter in units of 4096 (counter after boot = token << 12 | 1; seen on EmberZNet 7.4 / 8.x)
-        uint32_t tok = (fc >> 12) + ((fc & 0xFFF) != 0);
+        uint32_t tok = zr_bk_fc_units(fc);
         if (ez_tok(t, BK_EZSP_GET_TOKEN_DATA, BK_TOK_NONCE_COUNTER, nc, 4) == 4 && mt_le32(nc) < tok) {
             mt_put32(nc, tok);
             if (ez_tok(t, BK_EZSP_SET_TOKEN_DATA, BK_TOK_NONCE_COUNTER, nc, 4))

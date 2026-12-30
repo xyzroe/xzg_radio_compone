@@ -12,7 +12,9 @@
     (PANID, EXT_PAN_ID, PRECFGKEY, CHANLIST, BDB on-network), coordinator IEEE through the NV override.
   - Silabs EZSP v8+ (frames per version documented in `src/zb_backup.c`): network parameters, key / TC key export, key info,
     key table; restore by security state + formNetwork + key import; with the token interface also update id, channel
-    list, NONCE_COUNTER (units of 4096) and another coordinator IEEE (RESTORED_EUI64 + trust center EUI).
+    list, NONCE_COUNTER (units of 4096) and another coordinator IEEE (RESTORED_EUI64 + trust center EUI). The NWK frame
+    counter is written rounded UP to a multiple of 4096 (the NCP persists it rounded down), so it never goes below the
+    file value + 2500 after a reset.
   - Measured on CC2652P7 (Z-Stack 3.x.0) and EmberZNet 7.4.5 (EZSP v13, with and without tokens), 8.2.2 (v18), 9.1.0 (v19).
 
 ## [0.10.0] - 2026-12-29
