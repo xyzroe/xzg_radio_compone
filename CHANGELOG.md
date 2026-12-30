@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Fix: GBL `chk.crc32` is now the END-tag CRC (CRC-32 of the file without its last 4 bytes). The CRC-32 over a whole valid
+  GBL is the constant 0x2144DF1C, so every image reported the same value. TI hex and ESP bin unchanged.
 - Network backup and restore (`zb_backup.h`, Kconfig `XZG_ZIGBEE_RADIO_BACKUP`): zigpy open coordinator backup v1 JSON (the
   `coordinator_backup.json` of Z2M / ZHA, accepted by XZG-MT), over `zb_radio_cmd_t` or a raw UART (`*_uart`), with or
   without a coordinator. Streaming writer / small pull parser (no full file, no cJSON); the whole file is parsed and checked

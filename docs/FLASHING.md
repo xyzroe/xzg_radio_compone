@@ -27,7 +27,7 @@ int rc = j ? zb_flash_end(j, false) : -1;                                    // 
 - The caller owns the UART: stop whatever else uses it (a coordinator stack, a TCP bridge) before the job and restart it after.
 - The bootloader is entered lazily, on the first fed bytes that passed the header checks.
 - `dry_run = true` checks a file without any UART traffic (`io` may be NULL); `chk` then describes the file: `kind`, `family`,
-  address range, `size`, `crc32`, TI CCFG (`bl_pin`, `bl_level`, `bl_enabled`), GBL flags, ESP chip id / merged, `err`, `warn`.
+  address range, `size`, `crc32` (GBL: the END-tag CRC = CRC-32 of the file without its last 4 bytes; the CRC over a whole valid GBL is always 0x2144DF1C), TI CCFG (`bl_pin`, `bl_level`, `bl_enabled`), GBL flags, ESP chip id / merged, `err`, `warn`.
 - Progress: `progress(ctx, phase, done, total)` with phases check, enter, erase, write, verify, done, error.
 - `zb_flash_end(j, true)` stops writing and leaves the radio in its bootloader when it was entered: flashing again recovers it.
 
