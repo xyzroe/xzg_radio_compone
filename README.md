@@ -87,6 +87,8 @@ Complete program with the UART driver and GPIO lines: [examples/radio_only](exam
 |---|---|---|
 | `XZG_ZIGBEE_RADIO` | y (ESP32 / ESP32-S3) | probes, detection, sequences, codecs (`zb_radio.h`, `zb_radio_fw.h`, `mt.h`, `zboss_frame.h`) |
 | `XZG_ZIGBEE_RADIO_FLASH` | y | firmware flashing (`zb_flash.h`), about 12 KB of code |
+| `XZG_ZIGBEE_RADIO_BACKUP` | y | network backup / restore in the open coordinator backup format (`zb_backup.h`) |
+| `XZG_ZIGBEE_RADIO_BACKUP_MAX_DEVICES` | 200 | most devices in one backup / restore (about 36 bytes of RAM each while a job runs) |
 
 The symbol names are the ones the coordinator used before the split, so existing `sdkconfig` files keep working.
 
@@ -97,6 +99,7 @@ The symbol names are the ones the coordinator used before the split, so existing
 | `zb_radio.h` | `zb_radio_io_t` callbacks, line sequences (`zb_radio_seq_run`), ZNP / EZSP / ZBOSS probes, TI BSL and ESP ROM identify, Gecko menu, `zb_radio_probe`, `zb_radio_detect` |
 | `zb_radio_fw.h` | non-NCP firmware probes (Spinel, CPC, router CLI), EFR32 series / flash base, EZSP `launchStandaloneBootloader` |
 | `zb_flash.h` | `zb_flash_begin` / `zb_flash_feed` / `zb_flash_end`, file sniffing and checks, progress phases |
+| `zb_backup.h` | network backup / restore as zigpy open coordinator backup v1 JSON (Z2M / ZHA `coordinator_backup.json`), streaming writer / reader, TI Z-Stack 3.x.0 and Silabs EZSP ([docs/BACKUP.md](docs/BACKUP.md)) |
 | `zb_radio_parse.h` | pure parsers (ZNP version, TI chip id / model, BSL checksum, EZSP version info) |
 | `mt.h`, `zboss_frame.h`, `zb_ash_codec.h` | Z-Stack MT, ZBOSS NCP and ASH / EZSP frame codecs |
 
@@ -107,7 +110,7 @@ Details: [docs/RADIO_API.md](docs/RADIO_API.md). Flashing, file checks and safet
 Host tests need only a C compiler (no IDF, no cJSON); they run with AddressSanitizer / UBSan:
 
 ```sh
-sh host_test/run.sh   # test_radio, test_radio_fw, test_flash_ti / gecko / esp, test_zboss
+sh host_test/run.sh   # test_radio, test_radio_fw, test_flash_ti / gecko / esp, test_zboss, test_scan, test_nv_ieee, test_backup
 ```
 
 `host_test/fwcheck_ti.sh` and `fwcheck_sl.sh` dry-run the TI / Silabs engines over every file of the XZG-MT manifests (downloads

@@ -1281,10 +1281,6 @@ static int ez_restore(const zb_radio_cmd_t *t, bk_net_t *n, uint32_t margin, zb_
     uint16_t id;
     for (int64_t dl = zr_now_ms() + 10000; zr_now_ms() < dl && !up;) {
         int k = t->next(t->ctx, &id, r, sizeof(r), 500);
-#ifdef ZB_BK_DEBUG
-        if (k > 0)
-            fprintf(stderr, "  cb %04x n=%d %02x %02x %02x %02x\n", id, k, r[0], r[1], r[2], r[3]);
-#endif
         up = k > 0 && id == BK_EZSP_STACK_STATUS && r[0] == (t->ezsp_ver >= 14 ? 0x15 : 0x90); // NETWORK_UP
     }
     if (!up)
