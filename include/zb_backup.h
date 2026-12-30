@@ -4,13 +4,12 @@
 // one chip function, two transports (zb_radio_cmd_t lent by a coordinator, or zb_backup_*_uart() on a raw UART).
 // Conversion from / to other dump formats (XZG-MT NvramBundle, xzg-mt-silabs-nvm3) lives ONLY in XZG-MT.
 //
-// TI Z-Stack 3.x (ZNP): NIB, active key info, NWK security material (frame counter), TCLK seed, address manager,
-//   APS key data / TCLK tables (extended items, legacy tables on 3.0.x). Restore = template from the TARGET chip:
-//   the chip must have formed a network once or is made to (STARTUP_OPTION 3 + start, see zb_nv.h), items are
-//   patched and written, STARTUP_OPTION 0, reset, check with zb_nv_net_state().
-// Silabs EmberZNet (EZSP, NVM3 tokens, token interface needed: EZSP v13+): NODE_DATA, KEYS, NONCE_COUNTER,
-//   TRUST_CENTER, NETWORK_MANAGEMENT, CHILD_TABLE, KEY_TABLE; PSA key storage: keys via getNetworkKeyInfo /
-//   exportKey + importKey. Restore = tokenFactoryReset is NOT used; tokens are patched over the target's layout.
+// TI Z-Stack 3.x.0 (ZNP, extended NV items): NIB, active key, NWK frame counter, TCLK seed, address manager, APS key data /
+//   TCLK tables. Restore: the chip makes a clean template itself (clear + start + reset), the items and the config
+//   items are written over it, STARTUP_OPTION 0, reset, checked with zb_nv_net_state(). 3.0.x / 1.2: UNSUPPORTED.
+// Silabs EZSP v8+: network parameters, exported network / TC key, key info, key table. Restore: leave, security state,
+//   NWK frame counter, formNetwork, link key import; with the token interface also update id / channel list, NONCE
+//   counter and another coordinator IEEE. What each firmware can restore: docs/BACKUP.md.
 // ZBOSS: ZB_NV_ERR_UNSUPPORTED.
 //
 // Streaming, small RAM: the writer gets JSON pieces as they are produced (no full file in RAM); the reader is pulled
@@ -18,6 +17,8 @@
 // first (network part + compact device list, <= CONFIG_XZG_ZIGBEE_RADIO_BACKUP_MAX_DEVICES) and only then touches
 // the chip: a bad / truncated / mismatching file writes nothing.
 // Secrets: the file holds the network key and link keys; this component never logs key bytes.
+// Run in a task with >= 4 KB of stack (TI restore uses about 1 KB); a failure after the checks leaves the chip with the
+// clean template or a partial network (restore again or erase).
 #include "zb_nv.h"
 
 #ifdef __cplusplus

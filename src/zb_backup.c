@@ -151,7 +151,7 @@ static void jw_str(jw_t *j, const char *s) // plain ASCII, quotes / backslashes 
             t[0] = *s, jw_s(j, t);
     jw_s(j, "\"");
 }
-static void iso_date(uint32_t ts, char *o) // unix -> 2026-12-30T09:47:00Z
+static void iso_date(uint32_t ts, char o[40]) // unix -> 2026-12-30T09:47:00Z
 {
     uint32_t d = ts / 86400, s = ts % 86400;
     int64_t z = d + 719468, era = z / 146097; // H. Hinnant, civil_from_days
@@ -160,8 +160,8 @@ static void iso_date(uint32_t ts, char *o) // unix -> 2026-12-30T09:47:00Z
     unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
     unsigned dd = doy - (153 * mp + 2) / 5 + 1, mm = mp < 10 ? mp + 3 : mp - 9;
     y += mm <= 2;
-    snprintf(o, 24, "%04d-%02u-%02uT%02u:%02u:%02uZ", y, mm, dd, (unsigned)(s / 3600), (unsigned)(s / 60 % 60),
-             (unsigned)(s % 60));
+    snprintf(o, 40, "%04d-%02u-%02uT%02u:%02u:%02uZ", y % 10000, mm % 100, dd % 100, (unsigned)(s / 3600),
+             (unsigned)(s / 60 % 60), (unsigned)(s % 60));
 }
 
 // TI NIB ext PAN is LE -> OCB BE (reverse); Silabs: getNetworkParameters bytes as-is (XZG-MT nvm3ToOcb / herdsman)
@@ -177,7 +177,7 @@ static int emit(const bk_net_t *n, const zb_backup_opts_t *o, zb_backup_write_t 
     jw_str(j, o && o->source ? o->source : "xzg_radio_component");
     jw_s(j, ", \"internal\": {");
     if (o && o->created) {
-        char d[24];
+        char d[40];
         iso_date(o->created, d);
         jw_s(j, "\"date\": \""), jw_s(j, d), jw_s(j, "\", ");
     }
@@ -545,7 +545,9 @@ static bool rd_meta(jr_t *j, bk_net_t *n)
                     }
                     if (!jr_string(j))
                         return false;
-                    snprintf(dst, dst == n->chip ? sizeof(n->chip) : sizeof(n->fw), "%s", j->s);
+                    size_t cap = dst == n->chip ? sizeof(n->chip) : sizeof(n->fw), l = strlen(j->s);
+                    l = l < cap - 1 ? l : cap - 1;
+                    memcpy(dst, j->s, l), dst[l] = 0;
                 }
                 if (j->err)
                     return false;
