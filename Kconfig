@@ -15,4 +15,17 @@ menu "XZG radio component"
         help
             include/zb_flash.h: streaming checks and writers for radio firmware files (.hex / .gbl / .bin).
             Adds about 12 KB of code; RAM only while a job runs.
+    config XZG_ZIGBEE_RADIO_BACKUP
+        bool "Network backup and restore (open coordinator backup JSON)"
+        depends on XZG_ZIGBEE_RADIO
+        default y
+        help
+            include/zb_backup.h: TI Z-Stack 3.x.0 and Silabs EZSP network backup / restore in the
+            zigpy open-coordinator-backup v1 format (Z2M / ZHA coordinator_backup.json). Streaming JSON,
+            RAM only while a job runs (about 36 bytes per device).
+    config XZG_ZIGBEE_RADIO_BACKUP_MAX_DEVICES
+        int "Most devices in a backup / restore"
+        depends on XZG_ZIGBEE_RADIO_BACKUP
+        range 16 1000
+        default 200
 endmenu

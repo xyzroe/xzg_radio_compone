@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+- Network backup and restore (`zb_backup.h`, Kconfig `XZG_ZIGBEE_RADIO_BACKUP`): zigpy open coordinator backup v1 JSON (the
+  `coordinator_backup.json` of Z2M / ZHA, accepted by XZG-MT), over `zb_radio_cmd_t` or a raw UART (`*_uart`), with or
+  without a coordinator. Streaming writer / small pull parser (no full file, no cJSON); the whole file is parsed and checked
+  before the chip is touched (format, ranges, table sizes, chip family stamp `metadata.internal.xzg`; cross-family only on
+  request). Frame counter margin 2500 on restore. Key material is never logged.
+  - TI Z-Stack 3.x.0 (extended NV): NIB, keys, TCLK seed, NWK frame counter, address manager, APS / seed-derived link keys
+    with counters; restore writes over a clean template made by the chip itself, plus the config items the stack forms from
+    (PANID, EXT_PAN_ID, PRECFGKEY, CHANLIST, BDB on-network), coordinator IEEE through the NV override.
+  - Silabs EZSP v8+ (frames per version documented in `src/zb_backup.c`): network parameters, key / TC key export, key info,
+    key table; restore by security state + formNetwork + key import; with the token interface also update id, channel
+    list, NONCE_COUNTER (units of 4096) and another coordinator IEEE (RESTORED_EUI64 + trust center EUI). The NWK frame
+    counter is written rounded UP to a multiple of 4096 (the NCP persists it rounded down), so it never goes below the
+    file value + 2500 after a reset.
+  - Measured on CC2652P7 (Z-Stack 3.x.0) and EmberZNet 7.4.5 (EZSP v13, with and without tokens), 8.2.2 (v18), 9.1.0 (v19).
+
 ## [0.10.0] - 2026-12-29
 
 - NV erase / network reset (`zb_nv.h`): `zb_nv_erase()` over `zb_radio_cmd_t`, `zb_nv_erase_uart()` on a raw UART, FULL
