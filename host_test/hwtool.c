@@ -1,8 +1,11 @@
 // Bench tool (not a unit test): run the NV / IEEE / scan functions against a real radio behind an XZG TCP bridge.
 //   make hwtool && build/hwtool <ip> <zstack|ezsp> state|ieee|erase-quick|erase-full|blank-scan|ieee-nv <16hex>|ieee-clear
+//                                                 |backup <file>|restore <file>|form|raw <id hex> [payload hex]
+// backup writes the open coordinator backup JSON (holds the network key: keep the file private).
 // Destructive commands need the environment variable HW_CONFIRM=yes. There is no command for the Silabs write-once
 // MFG IEEE or the TI CCFG rewrite on purpose.
 #include "zb_ieee.h"
+#include "zb_backup.h"
 #include "zb_scan.h"
 #include "zb_nv_int.h"
 #include "mt.h"
@@ -15,6 +18,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <time.h>
 
 static int sk = -1;
 static int w(void *c, const uint8_t *d, size_t n) { return (int)send(sk, d, n, 0); }
@@ -105,13 +109,39 @@ static int f_ieee_clear(zb_radio_proto_t p, const zb_radio_cmd_t *t, void *a)
     return e;
 }
 
+static int fw_file(void *c, const char *d, size_t n) { return fwrite(d, 1, n, c) == n ? 0 : -1; }
+static int fr_file(void *c, char *d, size_t max) { return (int)fread(d, 1, max, c); }
+static void info(const zb_backup_info_t *i)
+{
+    printf("  %s %s pan %04x ch %u devices %u (link keys %u) frame counter %u\n", i->family, i->fw, i->net.pan,
+           i->net.channel, i->devices, i->link_keys, (unsigned)i->frame_counter);
+}
+static int f_form(zb_radio_proto_t p, const zb_radio_cmd_t *t, void *a)
+{
+    int e = zr_znp_clear_reset(t) || zr_znp_start(t) ? -1 : 0;
+    printf("form: %s\n", e ? "failed" : "ok");
+    return e;
+}
+static uint8_t g_raw[128];
+static int g_rawn, g_rawid;
+static int f_raw(zb_radio_proto_t p, const zb_radio_cmd_t *t, void *a)
+{
+    uint8_t r[256];
+    int n = t->request(t->ctx, (uint16_t)g_rawid, g_raw, (size_t)g_rawn, r, sizeof(r), 3000);
+    printf("raw %04x (ezsp v%u): n=%d", g_rawid, t->ezsp_ver, n);
+    for (int i = 0; i < n; i++)
+        printf(" %02x", r[i]);
+    printf("\n");
+    return n < 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 4)
         return fprintf(stderr, "usage: hwtool <ip> <zstack|ezsp> <cmd> [arg]\n"), 2;
     zb_radio_proto_t p = !strcmp(argv[2], "ezsp") ? ZB_RADIO_EZSP : ZB_RADIO_ZSTACK;
     const char *c = argv[3];
-    bool destructive = strcmp(c, "state") && strcmp(c, "ieee") && strcmp(c, "check") && strcmp(c, "ezdbg");
+    bool destructive = strcmp(c, "state") && strcmp(c, "ieee") && strcmp(c, "check") && strcmp(c, "ezdbg") && strcmp(c, "backup");
     const char *ok = getenv("HW_CONFIRM");
     if (destructive && (!ok || strcmp(ok, "yes")))
         return fprintf(stderr, "destructive: set HW_CONFIRM=yes\n"), 2;
@@ -147,7 +177,39 @@ int main(int argc, char **argv)
         e = zb_radio_session(&io, p, f_ieee_nv, NULL);
     } else if (!strcmp(c, "ieee-clear"))
         e = zb_radio_session(&io, p, f_ieee_clear, NULL);
-    else
+    else if (!strcmp(c, "backup") && argc > 4) {
+        FILE *f = fopen(argv[4], "wb");
+        if (!f)
+            return perror(argv[4]), 1;
+        zb_backup_opts_t o = {.source = "xzg_radio_component hwtool", .created = (uint32_t)time(NULL)};
+        zb_backup_info_t i;
+        e = zb_backup_read_uart(&io, p, &o, fw_file, f, pr, NULL, &i);
+        fclose(f);
+        printf("backup: %s\n", zb_backup_err_str(e));
+        if (!e)
+            info(&i);
+    } else if (!strcmp(c, "restore") && argc > 4) {
+        FILE *f = fopen(argv[4], "rb");
+        if (!f)
+            return perror(argv[4]), 1;
+        zb_restore_opts_t o = {.cross = getenv("HW_CROSS") != NULL};
+        zb_backup_info_t i;
+        e = zb_backup_restore_uart(&io, p, &o, fr_file, f, ZB_BACKUP_CONFIRM_RESTORE, pr, NULL, &i);
+        fclose(f);
+        printf("restore: %s\n", zb_backup_err_str(e));
+        if (!e)
+            info(&i);
+    } else if (!strcmp(c, "form"))
+        e = zb_radio_session(&io, p, f_form, NULL);
+    else if (!strcmp(c, "raw") && argc > 4) {
+        g_rawid = (int)strtol(argv[4], NULL, 16);
+        for (const char *h = argc > 5 ? argv[5] : ""; h[0] && h[1] && g_rawn < (int)sizeof(g_raw); h += 2) {
+            unsigned v;
+            sscanf(h, "%2x", &v);
+            g_raw[g_rawn++] = (uint8_t)v;
+        }
+        e = zb_radio_session(&io, p, f_raw, NULL);
+    } else
         return fprintf(stderr, "unknown command\n"), 2;
     close(sk);
     return e ? 1 : 0;
