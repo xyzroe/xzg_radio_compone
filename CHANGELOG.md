@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-30
+
 - Fix: GBL `chk.crc32` is now the END-tag CRC (CRC-32 of the file without its last 4 bytes). The CRC-32 over a whole valid
   GBL is the constant 0x2144DF1C, so every image reported the same value. TI hex and ESP bin unchanged.
 - Network backup and restore (`zb_backup.h`, Kconfig `XZG_ZIGBEE_RADIO_BACKUP`): zigpy open coordinator backup v1 JSON (the
