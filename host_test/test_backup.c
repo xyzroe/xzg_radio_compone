@@ -584,8 +584,8 @@ static void test_ezsp(void)
                   "{\"key\": \"909192939495969798999a9b9c9d9e9f\", \"rx_counter\": 66, \"tx_counter\": 77}}"));
         CHECK(i.devices == 1 && i.link_keys == 1);
         // restore it on a blank NCP of the same chip
-        char file[4096];
-        snprintf(file, sizeof(file), "%s", out);
+        static char file[sizeof(out)];
+        memcpy(file, out, sizeof(out));
         e_init((uint8_t)v, false, true);
         CHECK(restore_str(ZB_RADIO_EZSP, &ET, file, false, 9, &i) == ZB_NV_OK);
         CHECK(E.forms == 1 && E.pan == 0x8202 && E.ch == 20 && E.ext[0] == 0xD0 && E.fc == 125956 && E.seq == 1);
@@ -601,8 +601,8 @@ static void test_ezsp(void)
     CHECK(has("\"fw\": \"ezsp8\"") && has("\"sequence_number\": 1, \"frame_counter\": 123456"));
     CHECK(has("\"hashed_tclk\": \"606162636465666768696a6b6c6d6e6f\""));
     CHECK(has("\"ieee_address\": \"0102030405060708\"") && has("\"rx_counter\": 66, \"tx_counter\": 77"));
-    char f8[4096];
-    snprintf(f8, sizeof(f8), "%s", out);
+    static char f8[sizeof(out)];
+    memcpy(f8, out, sizeof(out));
     e_init(8, false, false);
     CHECK(restore_str(ZB_RADIO_EZSP, &ET, f8, false, 0, &i) == ZB_NV_OK);
     CHECK(E.forms == 1 && E.pan == 0x8202 && E.kts == 1 && E.kt[0][8] == 0x90 && E.fc == 125956);
