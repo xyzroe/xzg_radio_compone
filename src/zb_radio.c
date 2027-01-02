@@ -412,9 +412,9 @@ static bool ti_identify(const zb_radio_io_t *io, char *model, size_t msize, uint
         }
         return true;
     case TI_FAM_CC26X4:
-        if (!bsl_read32(io, 0x50000800 + 0x318, false, dev) || !bsl_read32(io, 0x50000800 + 0x0a0, false, w))
+        if (!bsl_read32(io, 0x50000800 + 0x318, false, dev))
             return false;
-        ti_m33_model(dev, w, model, msize);
+        ti_m33_model(dev, model, msize);
         bsl_ieee(io, 0x50000800 + 0x2f0, 0x50000800 + 0x2f4, ieee);
         return true;
     default:
