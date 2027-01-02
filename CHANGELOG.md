@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.11.1] - 2027-01-02
+
 - Fix: CC2674P10 is reported as exactly `CC2674P10` (no ` PG2.x` suffix), so firmware repositories keyed by chip
   name match it (#9).
 
