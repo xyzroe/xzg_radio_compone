@@ -294,6 +294,11 @@ int main(void)
     uint8_t id[4] = {0x31, 0x02, 0, 0};
     ti_chip_model(id, 0xbb41, 3, 0, model, sizeof(model));
     CHECK(!strcmp(model, "CC2652RB"));
+    const uint8_t dev_m33[4] = {0x2f, 0x80, 0xb7, 0x1b}, dev_other[4] = {0x2f, 0x90, 0xb7, 0x1b};
+    ti_m33_model(dev_m33, model, sizeof(model));
+    CHECK(!strcmp(model, "CC2674P10"));
+    ti_m33_model(dev_other, model, sizeof(model));
+    CHECK(!strcmp(model, "CC26x4 (W:BB79)"));
     znp_version_t v;
     uint8_t vp[5] = {2, 2, 2, 6, 3};
     CHECK(znp_parse_version(vp, 5, &v) && v.product == 2 && !v.has_rev);

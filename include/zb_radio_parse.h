@@ -105,15 +105,13 @@ static inline void ti_chip_model(const uint8_t id[4], uint32_t wafer, uint8_t pg
              (unsigned)mode_cfg);
 }
 
-// CC26x4 (Cortex-M33): ti.ts readM33DeviceInfo / CC2674P10_PROFILE (FCFG ICEPICK + REVISION words).
-static inline void ti_m33_model(const uint8_t dev[4], const uint8_t revision[4], char *out, size_t size)
+// CC26x4 (Cortex-M33): ti.ts readM33DeviceInfo / CC2674P10_PROFILE (FCFG ICEPICK words). No PG revision in the name:
+// the firmware repository is keyed by the bare chip name.
+static inline void ti_m33_model(const uint8_t dev[4], char *out, size_t size)
 {
   uint32_t wafer = ti_wafer_id(dev);
-  uint8_t pg = ti_pg_rev(dev);
-  int gen = pg == 0 ? 1 : pg == 1 ? 2 : pg + 1;
-  int minor = revision[0] == 0xff ? 0 : revision[0];
   if (wafer == 0xbb78)
-    snprintf(out, size, "CC2674P10 PG%d.%d", gen, minor);
+    snprintf(out, size, "CC2674P10");
   else
     snprintf(out, size, "CC26x4 (W:%X)", (unsigned)wafer);
 }

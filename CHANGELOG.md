@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Fix: CC2674P10 is reported as exactly `CC2674P10` (no ` PG2.x` suffix), so firmware repositories keyed by chip
+  name match it (#9).
+
 ## [0.11.0] - 2026-12-30
 
 - Fix: GBL `chk.crc32` is now the END-tag CRC (CRC-32 of the file without its last 4 bytes). The CRC-32 over a whole valid
